@@ -174,6 +174,18 @@ func StartDemo(ctx context.Context, dbFlags []string, statusOut io.Writer) (*Dem
 		runtime.Databases[core.DefaultDBName] = conn
 	}
 
+	// The account-health API is a backing service like the databases above: a
+	// demo that lists it has to serve it, or the catalog advertises a table
+	// that only ever returns a transport error.
+	stopAccountHealth, err := startDemoAccountHealthAPI(conf, status)
+	if err != nil {
+		cleanupAll(ctx, runtime.Cleanups)
+		return nil, err
+	}
+	if stopAccountHealth != nil {
+		runtime.Cleanups = append(runtime.Cleanups, stopAccountHealth)
+	}
+
 	status.Emit("schema", "syncing", "syncing demo schema")
 	runDemoMigrations()
 

@@ -24,6 +24,12 @@ watches, artifacts).
   usage_events — seeded with a small deterministic dataset. Meridian Robotics
   is the churn-risk anchor: failed payments, a breached-SLA urgent ticket,
   collapsing usage, and a renewal nine days out.
+- **account_health_api** (API source): an OpenAPI spec
+  (`specs/account-health.yaml`) joined to `accounts`, read as
+  `accounts { account_health { health open_risk_count } }`. No real service
+  stands behind it: `--demo` serves a four-account fixture itself on a free
+  local port and prints the address at startup. Change `base_url` in `dev.yml`
+  to point at your own server instead.
 - **Saved queries**: `churn_risk_context`, `mrr_summary_context`,
   `ticket_sla_context` (also served as REST at `/api/v1/rest/<name>`).
 - **Workflows**: `sla_breach_check`, `dunning_retry_check`.

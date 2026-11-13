@@ -91,6 +91,37 @@ run_agent_eval_suite() {
   run_admin_root_suite
 }
 
+# --- domain base suites --------------------------------------------------------
+
+# Capability: API-SOURCE-SERVED
+# Contract: The API source this demo's own config lists answers on a plain
+# `deeporg serve --demo`: accounts joins to account_health and returns the
+# fixture's values for all four accounts, with no GraphQL error. Nothing but the
+# demo itself serves that API, so before demo boot started it the join returned
+# "openapi: GET getAccountHealth transport error" while the catalog went on
+# advertising the table.
+# Deeper coverage: TestPlainDemoServesAccountHealthAPI,
+# TestPlainDemoKeepsOperatorAccountHealthAPI.
+run_account_health_api_suite() {
+  local out
+  log "checking the account-health API source through the accounts join"
+  out="$(graphql account-health 'query {
+    accounts(where: {id: {eq: 1}}, limit: 1) { name account_health { health executive_owner open_risk_count } }
+  }' API-SOURCE-SERVED)"
+  assert_jq "$out" '
+    .data.accounts[0].name == "Meridian Robotics"
+    and .data.accounts[0].account_health == {health: "red", executive_owner: "Avery Chen", open_risk_count: 4}
+  ' "[API-SOURCE-SERVED] Meridian Robotics reads red with 4 open risks from the account-health API"
+
+  out="$(graphql account-health-all 'query {
+    accounts(where: {id: {in: [1, 2, 3, 4]}}, order_by: {id: asc}) { id account_health { health open_risk_count } }
+  }' API-SOURCE-SERVED)"
+  assert_jq "$out" '
+    [.data.accounts[] | [.id, .account_health.health, .account_health.open_risk_count]]
+      == [[1, "red", 4], [2, "green", 0], [3, "yellow", 1], [4, "red", 3]]
+  ' "[API-SOURCE-SERVED] all four fixture accounts read their health and open risks"
+}
+
 # --- base checks ---------------------------------------------------------------
 
 log "checking GraphQL across app and graphjin sources"
@@ -101,6 +132,8 @@ multi_out="$(graphql multi-source 'query {
 }')"
 assert_jq "$multi_out" '.data.accounts[0].name == "Meridian Robotics"' "app source is queryable"
 assert_jq "$multi_out" '[.data.gj_catalog[].name] | index("churn_risk_context") != null' "graphjin catalog source is queryable"
+
+run_account_health_api_suite
 
 log "checking REST saved queries"
 churn_out="$(rest_saved_query churn_risk_context)"

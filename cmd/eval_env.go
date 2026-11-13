@@ -406,13 +406,17 @@ func configureEvalInstance(config *serv.Config, spec gjeval.EnvSpec) {
 	// dirs) resolve against config_path in the engine itself now.
 }
 
+// startSaaSOpsEvalAPIMock serves the demo's account-health fixture for an
+// evaluation instance. The records and the handler are the plain demo's
+// (demo_account_health.go); only the listener is the harness's own, because an
+// evaluation also runs against targets that never go through demo boot.
 func startSaaSOpsEvalAPIMock(config *serv.Config) *httptest.Server {
 	if config == nil {
 		return nil
 	}
 	hasAccountHealth := false
 	for _, source := range config.Core.Sources {
-		if source.Name == "account_health_api" {
+		if source.Name == demoAccountHealthSource {
 			hasAccountHealth = true
 			break
 		}
@@ -420,22 +424,7 @@ func startSaaSOpsEvalAPIMock(config *serv.Config) *httptest.Server {
 	if !hasAccountHealth {
 		return nil
 	}
-	health := map[string]map[string]any{
-		"1": {"account_id": 1, "health": "red", "executive_owner": "Avery Chen", "open_risk_count": 4},
-		"2": {"account_id": 2, "health": "green", "executive_owner": "Jordan Lee", "open_risk_count": 0},
-		"3": {"account_id": 3, "health": "yellow", "executive_owner": "Morgan Diaz", "open_risk_count": 1},
-		"4": {"account_id": 4, "health": "red", "executive_owner": "Sam Rivera", "open_risk_count": 3},
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimPrefix(r.URL.Path, "/account-health/")
-		value, ok := health[id]
-		if !ok {
-			http.Error(w, `{"error":"account not found"}`, http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(value)
-	}))
+	server := httptest.NewServer(demoAccountHealthHandler())
 	applySaaSOpsEvalAPIBaseURL(config, server)
 	return server
 }
@@ -444,16 +433,7 @@ func applySaaSOpsEvalAPIBaseURL(config *serv.Config, server *httptest.Server) {
 	if config == nil || server == nil {
 		return
 	}
-	for sourceIndex := range config.Core.Sources {
-		source := &config.Core.Sources[sourceIndex]
-		if source.Name != "account_health_api" {
-			continue
-		}
-		for name, spec := range source.Specs {
-			spec.BaseURL = server.URL
-			source.Specs[name] = spec
-		}
-	}
+	setDemoAccountHealthBaseURL(config, server.URL, false)
 }
 
 func closeEvalAPIServer(server *httptest.Server) {
