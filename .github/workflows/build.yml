@@ -193,6 +193,7 @@ jobs:
           - { db: snowflake, cache: db, shard: 3 }
           - { db: bigquery, cache: db }
           - { db: redshift, cache: db }
+          - { db: databricks, cache: db }
           - { db: mysql, cache: db-mysql }
           - { db: mariadb, cache: db-mariadb }
           - { db: sqlite, cache: none }

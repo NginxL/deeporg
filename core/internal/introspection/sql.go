@@ -151,3 +151,9 @@ var clickhouseInfo string
 
 //go:embed sql/clickhouse_columns.json
 var clickhouseColumnsStmt string
+
+//go:embed sql/databricks_info.sql
+var databricksInfo string
+
+//go:embed sql/databricks_columns.sql
+var databricksColumnsStmt string

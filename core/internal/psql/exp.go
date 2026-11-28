@@ -467,7 +467,11 @@ func (c *expContext) renderPartitionBound(daysStr string) {
 	}
 
 	switch c.dialect.Name() {
-	case "snowflake", "redshift":
+	case "redshift":
+		c.w.WriteString(`DATEADD(day, -`)
+		c.w.WriteString(daysStr)
+		c.w.WriteString(`, GETDATE())`)
+	case "snowflake":
 		c.w.WriteString(`DATEADD(day, -`)
 		c.w.WriteString(daysStr)
 		c.w.WriteString(`, CURRENT_TIMESTAMP())`)
@@ -515,6 +519,10 @@ func (c *expContext) writeLocalColRef(col sdata.DBColumn) {
 // belongs-to column reference on the RIGHT of a WHERE comparison.
 func (c *expContext) renderRelColRefVal(ex *qcode.Exp) {
 	path := ex.Right.RelPath
+	if d, ok := c.dialect.(dialect.SetBasedJSONRelations); ok && d.UseSetBasedJSONRelations() {
+		c.renderWarehouseRelColRef(c.sel, ex.Right.Col, path)
+		return
+	}
 	closeParens := len(path)
 
 	lastHop := path[len(path)-1]

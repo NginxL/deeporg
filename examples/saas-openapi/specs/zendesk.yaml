@@ -1,0 +1,45 @@
+openapi: 3.0.3
+info:
+  title: Zendesk Support
+  version: '1'
+paths:
+  /api/v2/organizations/{organization_id}/tickets:
+    get:
+      operationId: listZendeskOrganizationTickets
+      parameters:
+        - name: organization_id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: 'page[size]'
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: Tickets and a link to the next page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  links:
+                    type: object
+                    properties:
+                      next: { type: string, nullable: true }
+                  tickets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Ticket'
+components:
+  schemas:
+    Ticket:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        organization_id: { type: integer, format: int64 }
+        subject: { type: string, nullable: true }
+        status: { type: string }
+        priority: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        url: { type: string }

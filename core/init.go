@@ -201,7 +201,7 @@ func updateTable(conf *Config, dbInfo *sdata.DBInfo, table Table) error {
 			return err
 		}
 
-		if c.Primary {
+		if c.Primary && !c1.PrimaryKey {
 			c1.PrimaryKey = true
 			t1.PrimaryCols = append(t1.PrimaryCols, *c1)
 		}

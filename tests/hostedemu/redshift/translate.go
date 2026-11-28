@@ -31,6 +31,7 @@ func TranslateSetup(seedSQL string, schema *Schema) ([]string, error) {
 			out = append(out, lowerRedshift(stmt))
 		}
 	}
+	out = append(out, "CREATE MACRO _gj_rs_serialize(value) AS CAST(value AS VARCHAR)")
 	out = append(out, metadataCreateSQL()...)
 	out = append(out, TranslateMetadataRefresh(schema)...)
 	return out, nil
@@ -60,6 +61,10 @@ func TranslateMetadataRefresh(schema *Schema) []string {
 }
 
 func TranslateDiscoveryQuery(sql string, args []driver.NamedValue, schema *Schema) (string, []driver.NamedValue, error) {
+	return translateDiscoveryQuery(sql, args, schema, false)
+}
+
+func translateDiscoveryQuery(sql string, args []driver.NamedValue, schema *Schema, legacy bool) (string, []driver.NamedValue, error) {
 	norm := strings.TrimSpace(StripSQLComments(sql))
 	upper := strings.ToUpper(hostedNormalize(norm))
 	switch {
@@ -71,7 +76,18 @@ func TranslateDiscoveryQuery(sql string, args []driver.NamedValue, schema *Schem
 		return translateShowTables(norm, schema), args, nil
 	case strings.HasPrefix(upper, "SHOW COLUMNS"):
 		return translateShowColumns(norm, schema), args, nil
+	case strings.HasPrefix(upper, "SELECT SCHEMA_NAME, TABLE_NAME, COLUMN_NAME,") &&
+		strings.Contains(upper, "FROM SVV_ALL_COLUMNS") && strings.Contains(upper, "ORDER BY SCHEMA_NAME, TABLE_NAME, ORDINAL_POSITION"):
+		if legacy {
+			return `SELECT schema_name, table_name, column_name, data_type, not_null, primary_key, unique_key,
+				FALSE, FALSE, foreignkey_schema, foreignkey_table, foreignkey_column
+				FROM _gj_rs_columns ORDER BY schema_name, table_name, ordinal_position`, args, nil
+		}
+		return rewriteDiscoveryTables(translateCurrentContext(norm)), args, nil
 	case strings.Contains(upper, "CURRENT_DATABASE") || strings.Contains(upper, "CURRENT_SCHEMA"):
+		if legacy {
+			norm = replaceFoldAll(norm, "1 AS db_version", "0 AS db_version")
+		}
 		return translateCurrentContext(norm), args, nil
 	default:
 		return rewriteDiscoveryTables(norm), args, nil

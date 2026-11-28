@@ -152,3 +152,30 @@ query {
 
 Unsupported filter operators fail explicitly. API response fields do not
 support cursor pagination or `distinct`; use `limit` and `offset` for paging.
+
+## Follow upstream pages
+
+Set `next_page_path` on a JSON list operation when the provider includes the
+next page URL in its response. The path uses dot-separated object keys. A
+missing, empty, or null link ends the list. For example, Zendesk returns the
+next page in `links.next`.
+
+```yaml
+operations:
+  listZendeskOrganizationTickets:
+    result_path: tickets
+    next_page_path: links.next
+    max_pages: 20
+    defaults:
+      "page[size]": "100"
+```
+
+DeepORG follows links on the configured HTTP origin and combines the arrays
+before applying GraphQL filters, sorting, limits, and offsets. The request
+timeout and response byte limit apply across pages. The operation returns an
+error if a link repeats, changes origin, or exceeds the page limit. The default
+limit is 20 pages.
+
+## Salesforce and Zendesk
+
+The [Salesforce and Zendesk example](https://github.com/dosco/deeporg/tree/master/examples/saas-openapi) includes OpenAPI specs and source configuration you can copy. It joins Salesforce accounts and Zendesk organization tickets to rows in an account table and exposes a Salesforce opportunity lookup by ID.

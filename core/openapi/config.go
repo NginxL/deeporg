@@ -156,6 +156,8 @@ type OperationOverride struct {
 	ResultPath     string `mapstructure:"result_path" json:"result_path" yaml:"result_path"`
 	Disabled       bool   `mapstructure:"disabled" json:"disabled" yaml:"disabled"`
 	ExposeTopLevel bool   `mapstructure:"expose_top_level" json:"expose_top_level" yaml:"expose_top_level"`
+	NextPagePath   string `mapstructure:"next_page_path" json:"next_page_path,omitempty" yaml:"next_page_path,omitempty"`
+	MaxPages       int    `mapstructure:"max_pages" json:"max_pages,omitempty" yaml:"max_pages,omitempty"`
 	// ExposeMutation is the explicit opt-in required for every non-GET
 	// operation. Merely appearing in an OpenAPI document never exposes a write.
 	ExposeMutation bool `mapstructure:"expose_mutation" json:"expose_mutation" yaml:"expose_mutation"`

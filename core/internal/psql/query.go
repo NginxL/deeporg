@@ -114,6 +114,12 @@ func NewCompiler(conf Config) *Compiler {
 				},
 			},
 		}
+	case "databricks":
+		d = &dialect.DatabricksDialect{
+			SnowflakeDialect: dialect.SnowflakeDialect{PostgresDialect: dialect.PostgresDialect{
+				DBVersion: conf.DBVersion, EnableCamelcase: conf.EnableCamelcase, SecPrefix: conf.SecPrefix,
+			}},
+		}
 	case "redshift":
 		d = &dialect.RedshiftDialect{
 			SnowflakeDialect: dialect.SnowflakeDialect{
@@ -175,6 +181,11 @@ func (co *Compiler) Compile(w *bytes.Buffer, qc *qcode.QCode) (Metadata, error) 
 		w.WriteString(`/* action='` + qc.Name + `',controller='graphql',framework='graphjin' */ `)
 	}
 
+	if validator, ok := co.dialect.(dialect.QueryValidator); ok {
+		if err := validator.ValidateQuery(qc); err != nil {
+			return md, err
+		}
+	}
 	if err = co.validateWindowFunctions(qc); err != nil {
 		return md, err
 	}
@@ -258,6 +269,11 @@ func (co *Compiler) CompileQuery(
 		w:        w,
 		qc:       qc,
 		Compiler: co,
+	}
+	if d, ok := co.dialect.(dialect.SetBasedJSONRelations); ok && d.UseSetBasedJSONRelations() && qc.Type == qcode.QTQuery {
+		if plan := c.planWarehouseRelations(d); plan != nil {
+			return plan.render()
+		}
 	}
 
 	i := 0
@@ -568,6 +584,12 @@ func (c *compilerContext) renderPluralSelect(sel *qcode.Select) {
 func (c *compilerContext) renderSelect(sel *qcode.Select) {
 	c.dialect.RenderJSONSelect(c, sel)
 	c.dialect.RenderTableAlias(c, "json")
+	orderedJSON := c.needsJSONRowOrder(sel)
+	if orderedJSON {
+		c.w.WriteString(", ")
+		c.colWithTableID("__sr", sel.ID, dialect.WarehouseRowOrder)
+		c.w.WriteByte(' ')
+	}
 
 	// We manually insert the cursor values into row we're building outside
 	// of the generated json object so they can be used higher up in the sql.
@@ -587,6 +609,10 @@ func (c *compilerContext) renderSelect(sel *qcode.Select) {
 
 	c.w.WriteString(`FROM (SELECT `)
 	c.renderColumns(sel)
+	if orderedJSON {
+		c.w.WriteString(", ")
+		c.colWithTableID(sel.Table, sel.ID, dialect.WarehouseRowOrder)
+	}
 
 	// This is how we get the values to use to build the cursor.
 	if sel.Paging.Cursor {
@@ -700,6 +726,12 @@ func (c *compilerContext) renderBaseSelect(sel *qcode.Select) {
 	c.w.WriteString(`SELECT `)
 	c.renderDistinctOn(sel)
 	c.renderBaseColumns(sel)
+	if order, ok := c.dialect.(dialect.JSONRowOrder); ok && order.NeedsJSONRowOrder(sel) {
+		c.w.WriteString(", ROW_NUMBER() OVER (")
+		order.RenderJSONRowOrder(warehouseOrderContext{compilerContext: c, sel: sel}, sel)
+		c.w.WriteString(") AS ")
+		c.quoted(dialect.WarehouseRowOrder)
+	}
 	c.renderFrom(sel)
 	c.renderJoinTables(sel)
 	c.renderFromCursor(sel)
@@ -707,6 +739,39 @@ func (c *compilerContext) renderBaseSelect(sel *qcode.Select) {
 	c.renderGroupBy(sel)
 	c.renderOrderBy(sel)
 	c.renderLimit(sel)
+}
+
+type warehouseOrderContext struct {
+	*compilerContext
+	sel *qcode.Select
+}
+
+// A warehouse cannot resolve a SELECT-list aggregate alias inside a window.
+// Render its expression directly while preserving the alias in the outer ORDER BY.
+func (c warehouseOrderContext) Quote(alias string) {
+	for _, f := range c.sel.Fields {
+		if f.FieldName != alias {
+			continue
+		}
+		if f.Type == qcode.FieldTypeFunc {
+			if f.Window != nil {
+				c.SetError(fmt.Errorf("%s does not support ordering JSON rows by a window-function alias", c.dialect.Name()))
+				return
+			}
+			c.renderFieldFunction(c.sel, f)
+			return
+		}
+		if f.Type == qcode.FieldTypeCol {
+			c.ColWithTable(c.sel.Table, f.Col.Name)
+			return
+		}
+	}
+	c.compilerContext.Quote(alias)
+}
+
+func (c *compilerContext) needsJSONRowOrder(sel *qcode.Select) bool {
+	order, ok := c.dialect.(dialect.JSONRowOrder)
+	return ok && order.NeedsJSONRowOrder(sel)
 }
 
 func (c *compilerContext) renderLimit(sel *qcode.Select) {

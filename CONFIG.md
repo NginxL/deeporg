@@ -754,31 +754,68 @@ BigQuery limits:
 
 #### Redshift
 
-Redshift is not available in `deeporg serve` yet. The server has no Redshift driver: a
-`type: redshift` source stops at startup with `unsupported database type`, and one given a
-`postgres://` connection string is opened with the PostgreSQL driver rather than a Redshift
-one. Do not point a production config at a Redshift cluster.
+Redshift is an experimental, read-only source. Set the source type explicitly so
+DeepORG uses the Redshift dialect with the PostgreSQL wire connection. Use a
+database login with only the grants needed to read the schemas and tables you
+want to expose.
 
-The Redshift dialect in the tree is experimental. It has been run only against the test
-simulator (`GRAPHJIN_REDSHIFT_MOCK=1 ./scripts/test-redshift.sh`), not against a live
-cluster. What follows describes that dialect, so it is a statement of intent rather than
-of something you can configure today.
+```yaml
+sources:
+  - name: analytics
+    kind: database
+    type: redshift
+    connection_string: redshift://redshift.example.com:5439/analytics
+    read_only: true
+```
 
-Surfaces the experimental dialect covers:
-- Queries and schema discovery.
-- Experimental single-table primary-key writes: insert, update, and delete.
-- Experimental batched polling subscriptions.
-- Experimental basic schema-diff DDL: create/drop table, add/drop column, informational PK/FK/unique constraints, `DISTSTYLE AUTO`, `ENCODE AUTO`, and sort keys.
-- Limited search over configured `full_text` columns using `ILIKE` predicates.
-- Limited GIS filters: `st_dwithin`, `st_within`, `st_contains`, and `st_intersects`.
+The URL accepts PostgreSQL connection options. The driver defaults to port 5439
+and `sslmode=verify-full`. Supply the source's `user` and `password` through your
+deployment's secret configuration, or use the PostgreSQL driver's `PGUSER` and
+`PGPASSWORD` environment variables.
 
-Redshift limits:
-- Subscriptions use GraphJin batched polling. They are not native Redshift change streams and can be expensive for large warehouse queries.
-- Insert result selection requires a client-supplied primary key in v1; identity-only inserts are rejected.
-- Upsert, nested mutations, connect/disconnect, writable CTEs, generated identity return, user-managed indexes, and search indexes are not supported.
-- Redshift PK/FK/unique constraints are informational planner hints except for enforced `NOT NULL`.
-- Limited search is not indexed full-text ranking/headline support.
-- Limited GIS does not claim full PostGIS or complete Redshift spatial coverage.
+Discovery reads columns in the connected database. Add keys and relationships
+through table configuration when needed, using `primary: true` and
+`related_to: accounts.id`, or a `relationships` override. Keep JSON result
+sets small because Redshift's JSON serialization and list aggregation are bounded
+by its VARCHAR limit. Use explicit `order_by`, `limit`, and `offset` for pages.
+[Redshift correlated subquery limits](https://docs.aws.amazon.com/redshift/latest/dg/r_correlated_subqueries.html)
+
+#### Databricks SQL
+
+Databricks SQL is an experimental, read-only source for a SQL warehouse and
+Unity Catalog. It discovers accessible columns and declared single-column keys
+in the selected catalog. The schema in the URL is the default schema for
+unqualified table names.
+
+```yaml
+sources:
+  - name: lakehouse
+    kind: database
+    type: databricks
+    connection_string: databricks://workspace.cloud.databricks.com/WAREHOUSE_ID?catalog=main&schema=analytics
+    read_only: true
+```
+
+Supply an access token in `DATABRICKS_TOKEN` or the source's `password` secret.
+The token principal needs permission to use the SQL warehouse and read the
+relevant Unity Catalog tables. DeepORG uses the Databricks Statement Execution
+API. Use `limit` and `offset` for record pages. The API's inline result-size
+limit applies to the compiled statement.
+
+Both warehouses use joined common table expressions for nested reads with scalar
+relationship keys. The compiler ranks and pages child rows within each parent
+key before assembling the JSON. Nested `distinct` requires an aggregate.
+Array-key and polymorphic relationships are unsupported.
+
+Use the seeded DuckDB simulators when changing either dialect. Run
+`make test-db DB=redshift` or `make test-db DB=databricks`. Each simulator takes
+SQL from the production compiler, translates warehouse-specific syntax to
+DuckDB, and checks the results against seeded data.
+
+To check a live warehouse, set `GJ_LIVE_REDSHIFT_DSN` or
+`GJ_LIVE_DATABRICKS_DSN`, along with the matching `_GRAPHQL` variable for a read
+query against an existing table. Set the corresponding `_EXPECTED` variable to
+assert an exact JSON result. Run `go test ./serv -run '^TestLiveWarehouseRead$' -v`.
 
 #### ClickHouse
 

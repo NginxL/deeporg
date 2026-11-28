@@ -11,8 +11,10 @@ export GOCACHE="${GOCACHE:-/tmp/go-build}"
 if [ "$GRAPHJIN_REDSHIFT_MOCK" = "1" ]; then
 	echo "Using Redshift simulator (${GRAPHJIN_REDSHIFT_BACKEND} backend)"
 else
-	echo "Using live Redshift is not wired yet; set GRAPHJIN_REDSHIFT_MOCK=1"
-	exit 1
+	: "${GJ_LIVE_REDSHIFT_DSN:?Set GJ_LIVE_REDSHIFT_DSN for live Redshift}"
+	: "${GJ_LIVE_REDSHIFT_GRAPHQL:?Set GJ_LIVE_REDSHIFT_GRAPHQL to a read query against the cluster}"
+	go test -v -timeout 3m -run '^TestLiveWarehouseRead$/^redshift$' "$@" ../serv
+	exit
 fi
 
 go test -v -timeout 30m -race -db=redshift -run '^TestRedshift' "$@" .

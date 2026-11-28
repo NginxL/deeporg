@@ -106,6 +106,10 @@ func classifyOne(
 	}
 
 	if method != "GET" {
+		if override.NextPagePath != "" || override.MaxPages != 0 {
+			d.SkipReason = "pagination requires a GET operation"
+			return d
+		}
 		return classifyMutation(d, op, pathItem, cfg, override)
 	}
 	d.RetryOnAuthFailure = true
@@ -166,8 +170,24 @@ func classifyOne(
 		d.ResultPath, d.IsArrayResponse = deriveResultPath(jsonContent.Schema)
 		if ov, ok := cfg.Operations[d.OperationID]; ok && ov.ResultPath != "" {
 			d.ResultPath = splitPath(ov.ResultPath)
+			if jsonContent.Schema != nil && jsonContent.Schema.Value != nil {
+				if result := walkResultPath(jsonContent.Schema.Value, d.ResultPath); result != nil {
+					d.IsArrayResponse = isType(result, "array")
+				}
+			}
 		}
 		d.ResponseSchema = jsonContent.Schema
+	}
+	if override.NextPagePath != "" || override.MaxPages != 0 {
+		d.NextPagePath = splitPath(override.NextPagePath)
+		if !d.IsArrayResponse || len(d.NextPagePath) == 0 || override.MaxPages < 0 {
+			d.SkipReason = "pagination requires a JSON list, next_page_path, and a non-negative max_pages"
+			return d
+		}
+		d.MaxPages = override.MaxPages
+		if d.MaxPages == 0 {
+			d.MaxPages = 20
+		}
 	}
 
 	switch len(pathParams) {
@@ -175,6 +195,10 @@ func classifyOne(
 		d.Mode = OpModeList
 	case 1:
 		switch {
+		case cfg.Joins[d.OperationID].ParentTable != "":
+			j := cfg.Joins[d.OperationID]
+			d.Join = &j
+			d.Mode = OpModeRowJoin
 		case isSingleResourcePath(path):
 			d.Mode = OpModeSingleByID
 		case override.ExposeTopLevel:
@@ -199,16 +223,6 @@ func classifyOne(
 
 		d.SkipReason = fmt.Sprintf("multi-segment path (%d path params) — needs explicit join config", len(pathParams))
 		return d
-	}
-
-	// User-provided join wiring upgrades a SingleByID to a RowJoin so
-	// the operation is also exposed as a child field on the parent table.
-	if d.Mode == OpModeSingleByID && len(d.PathParams) == 1 {
-		if jc, ok := cfg.Joins[d.OperationID]; ok && jc.ParentTable != "" {
-			j := jc
-			d.Join = &j
-			d.Mode = OpModeRowJoin
-		}
 	}
 
 	d.ExposeAs = exposeAs(specKey, d.OperationID, cfg.Operations[d.OperationID])

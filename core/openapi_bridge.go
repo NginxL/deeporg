@@ -42,6 +42,13 @@ func (b *openapiBridge) Resolve(ctx context.Context, req ResolverReq) ([]byte, e
 	if b.pathName != "" {
 		params.PathValues = map[string]string{b.pathName: req.ID}
 	}
+	if b.op != nil {
+		var err error
+		params, err = b.op.ResolveCallParams(params.PathValues)
+		if err != nil {
+			return nil, err
+		}
+	}
 	body, err := b.caller.Call(ctx, params)
 	if err != nil {
 		return nil, err
@@ -375,6 +382,9 @@ type openAPIOpFingerprint struct {
 	QueryParams         []openapi.ParamSpec
 	HeaderParams        []openapi.ParamSpec
 	ResultPath          []string
+	Defaults            map[string]string
+	NextPagePath        []string
+	MaxPages            int
 	IsArrayResponse     bool
 	ExposeAs            string
 	Join                *openapi.JoinConfig
@@ -401,6 +411,9 @@ func openAPIOperationFingerprintParts(ops []openapi.OpDescriptor) []openAPIOpFin
 			QueryParams:         op.QueryParams,
 			HeaderParams:        op.HeaderParams,
 			ResultPath:          op.ResultPath,
+			Defaults:            op.Defaults,
+			NextPagePath:        op.NextPagePath,
+			MaxPages:            op.MaxPages,
 			IsArrayResponse:     op.IsArrayResponse,
 			ExposeAs:            op.ExposeAs,
 			Join:                op.Join,

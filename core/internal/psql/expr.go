@@ -254,6 +254,12 @@ func (c *compilerContext) renderRelColRef(sel *qcode.Select, ex *qcode.Exp) erro
 	if len(ex.RelPath) == 0 {
 		return fmt.Errorf("renderScalarExp: relationship-qualified col ref has empty RelPath")
 	}
+	if d, ok := c.dialect.(dialect.SetBasedJSONRelations); ok && d.UseSetBasedJSONRelations() {
+		c.w.WriteByte('(')
+		c.renderWarehouseRelColRef(sel, ex.Left.Col, ex.RelPath)
+		c.w.WriteByte(')')
+		return nil
+	}
 	// Render outermost-first. The outer hop's target is where the column
 	// lives; each subsequent inner level projects the join FK for the
 	// NEXT outer hop.
@@ -318,6 +324,52 @@ func (c *compilerContext) renderRelColRef(sel *qcode.Select, ex *qcode.Exp) erro
 		c.w.WriteString(")")
 	}
 	return nil
+}
+
+// Keep all lookup joins inside one scalar query block, with the reference
+// to the outer row in its WHERE clause.
+func (c *compilerContext) renderWarehouseRelColRef(sel *qcode.Select, col sdata.DBColumn, path []sdata.DBRel) {
+	alias := func(i int) string { return warehouseAlias("__gj_lookup", int32(i)) }
+	ref := func(table string, col sdata.DBColumn) {
+		c.quoted(table)
+		c.w.WriteByte('.')
+		c.quoted(col.SQLName())
+	}
+	c.w.WriteString("SELECT ")
+	aggregate := c.dialect.Name() == "databricks"
+	if aggregate {
+		c.w.WriteString("ANY_VALUE(")
+	}
+	ref(alias(len(path)-1), col)
+	if aggregate {
+		c.w.WriteByte(')')
+	}
+	matchHop := func(i int, hop sdata.DBRel, writeLeft func(sdata.DBColumn)) {
+		match := func(left, right sdata.DBColumn) {
+			ref(alias(i), right)
+			c.w.WriteString(" = ")
+			writeLeft(left)
+		}
+		match(hop.Left.Col, hop.Right.Col)
+		for _, pair := range hop.ExtraPairs {
+			c.w.WriteString(" AND ")
+			match(pair.L, pair.R)
+		}
+	}
+	first := path[0]
+	c.w.WriteString(" FROM ")
+	c.table(nil, first.Right.Ti.Schema, first.Right.Ti.Name, false)
+	c.alias(alias(0))
+	for i := 1; i < len(path); i++ {
+		hop := path[i]
+		c.w.WriteString(" JOIN ")
+		c.table(nil, hop.Right.Ti.Schema, hop.Right.Ti.Name, false)
+		c.alias(alias(i))
+		c.w.WriteString(" ON ")
+		matchHop(i, hop, func(col sdata.DBColumn) { ref(alias(i-1), col) })
+	}
+	c.w.WriteString(" WHERE ")
+	matchHop(0, first, func(col sdata.DBColumn) { c.writeOuterColRef(sel, col) })
 }
 
 // writeQualifiedTable emits `"schema"."table"` (or just `"table"` if

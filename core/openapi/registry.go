@@ -82,6 +82,8 @@ type ParamSpec struct {
 // result extraction path, exposure config — is denormalised onto this
 // struct so the resolver hot path doesn't re-walk the OpenAPI document.
 type OpDescriptor struct {
+	NextPagePath []string
+	MaxPages     int
 	SourceName   string // owning sources[].name (set only by normalization)
 	SpecKey      string // YAML filename without extension (e.g. "interaction_studio")
 	OperationID  string // OpenAPI operationId (synthesised when the spec omits it)

@@ -20,6 +20,8 @@ Each linked name opens a setup guide for that database: connection config, addin
 | [MongoDB](/guides/mongodb-mcp-server/) | Supported | JSON DSL to aggregation pipeline |
 | [Snowflake](/guides/snowflake-ai-agent/) | Supported | Warehouse dialect surface |
 | [BigQuery](/guides/bigquery-ai-agent/) | Experimental | Read-only: schema discovery and queries. Connects with `bigquery://project/dataset` |
+| [Amazon Redshift](/configure/database/#amazon-redshift) | Experimental | Read-only discovery and queries. |
+| [Databricks SQL](/configure/database/#databricks-sql) | Experimental | Read-only discovery and queries in the selected Unity Catalog. |
 | ClickHouse | Configured source | Use with feature-specific validation |
 | [Cassandra / Amazon Keyspaces](/guides/cassandra-ai-agent/) | Supported | CQL dialect; Keyspaces connects through the same driver |
 | Filesystems | Supported | Local/S3/GCS virtual tables |
@@ -27,6 +29,8 @@ Each linked name opens a setup guide for that database: connection config, addin
 | CodeSQL | Supported | Source-code index tables |
 
 BigQuery has no writes, subscriptions or transactions, so a write preview fails on a BigQuery source instead of running. The [demos](/start/demos/) use a local BigQuery simulator, not a BigQuery project.
+
+Redshift and Databricks SQL support nested reads with scalar relationship keys and pages with `limit` and `offset`. Use `order_by` for a consistent page order. Nested `distinct` requires an aggregate. Redshift's JSON serialization and Databricks' inline SQL API limit the size of each response.
 
 ## Dialect rule
 
@@ -67,6 +71,8 @@ Some features differ by dialect: JSON aggregation, recursive CTE syntax, boolean
 ./scripts/test-sqlite.sh
 ./scripts/test-mongo.sh
 ./scripts/test-snowflake.sh
+make test-db DB=redshift
+make test-db DB=databricks
 ```
 
 Docs-only edits do not need the full dialect matrix, but compiler or shared query-planning changes should run the affected dialect scripts.

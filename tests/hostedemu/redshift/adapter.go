@@ -9,10 +9,14 @@ import (
 	"github.com/dosco/graphjin/tests/v3/hostedemu"
 )
 
-type Adapter struct{}
+type Adapter struct{ legacy bool }
 
 func NewAdapter() Adapter {
 	return Adapter{}
+}
+
+func NewLegacyAdapter() Adapter {
+	return Adapter{legacy: true}
 }
 
 func (Adapter) Name() string {
@@ -40,13 +44,13 @@ func (Adapter) TranslateSetup(seedSQL string, c any) ([]string, error) {
 	return TranslateSetup(seedSQL, schema)
 }
 
-func (Adapter) TranslateDiscoveryQuery(sql string, args []driver.NamedValue, c any) (string, []driver.NamedValue, error) {
+func (a Adapter) TranslateDiscoveryQuery(sql string, args []driver.NamedValue, c any) (string, []driver.NamedValue, error) {
 	schema, _ := c.(*Schema)
-	return TranslateDiscoveryQuery(sql, args, schema)
+	return translateDiscoveryQuery(sql, args, schema, a.legacy)
 }
 
-func (Adapter) TranslateDiscoveryExec(sql string, args []driver.NamedValue, c any) ([]string, []driver.NamedValue, error) {
-	translated, translatedArgs, err := Adapter{}.TranslateDiscoveryQuery(sql, args, c)
+func (a Adapter) TranslateDiscoveryExec(sql string, args []driver.NamedValue, c any) ([]string, []driver.NamedValue, error) {
+	translated, translatedArgs, err := a.TranslateDiscoveryQuery(sql, args, c)
 	return []string{translated}, translatedArgs, err
 }
 
@@ -58,7 +62,16 @@ func (Adapter) TranslateMetadataRefresh(c any) ([]string, error) {
 	return TranslateMetadataRefresh(schema), nil
 }
 
-func (Adapter) TranslateRuntime(sql string, args []driver.NamedValue, _ any) (string, []driver.NamedValue, error) {
+func (a Adapter) TranslateRuntime(sql string, args []driver.NamedValue, _ any) (string, []driver.NamedValue, error) {
+	if !a.legacy {
+		if err := rejectInlineParentReference(sql); err != nil {
+			return "", nil, err
+		}
+		if err := rejectLeaderOnlyTime(sql); err != nil {
+			return "", nil, err
+		}
+		return lowerNativeRead(sql), args, nil
+	}
 	return lowerRedshift(sql), args, nil
 }
 
@@ -188,6 +201,7 @@ func isCountQuery(upper string) bool {
 func isRuntimeSQL(upper string) bool {
 	return strings.Contains(upper, "JSON_OBJECT") ||
 		strings.Contains(upper, "OBJECT_CONSTRUCT") ||
+		strings.Contains(upper, "JSON_SERIALIZE(") ||
 		strings.Contains(upper, "ARRAY_AGG") ||
 		strings.Contains(upper, "_GJ_IDS") ||
 		strings.Contains(upper, "JSON_PARSE(")
