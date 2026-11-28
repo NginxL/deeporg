@@ -343,7 +343,7 @@ func quoteIdent(dbtype, ident string) string {
 		return ident
 	}
 	switch strings.ToLower(dbtype) {
-	case "mysql", "mariadb":
+	case "mysql", "mariadb", "databricks":
 		return "`" + strings.ReplaceAll(ident, "`", "``") + "`"
 	case "bigquery":
 		// GoogleSQL reads "name" as a string, so a double-quoted identifier

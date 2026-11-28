@@ -59,7 +59,7 @@ func metadataScopeForDBType(dbtype string) metadataScope {
 	switch strings.ToLower(dbtype) {
 	case "bigquery":
 		return metadataScopeDataset
-	case "mysql", "mariadb":
+	case "mysql", "mariadb", "databricks":
 		return metadataScopeCurrentCatalog
 	case "sqlite":
 		return metadataScopeSingleFile

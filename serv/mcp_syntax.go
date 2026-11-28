@@ -362,6 +362,7 @@ var querySyntaxReference = QuerySyntaxReference{
 			{Description: "Query with remote API join (resolver)", Query: "{ users { email payments { desc amount } } }"},
 			{Description: "Remote join - resolver fetches data from external API using DB column as $id", Query: "{ customers(limit: 10) { name stripe_subscriptions { plan status } } }"},
 			{Description: "Filter, order, and page an OpenAPI virtual table", Query: "{ alerts(where: { severity: { eq: \"critical\" } }, order_by: { warningCount: desc }, limit: 10) { id severity warningCount } }"},
+			{Description: "Filter a configured paginated Zendesk join after DeepORG fetches the upstream pages", Query: "{ accounts(id: 1) { id zendesk_tickets(where: { status: { eq: \"open\" } }, order_by: { id: asc }) { id subject } } }"},
 			{Description: "Read an OpenAPI GET that returns text/plain or text/html - the exact body is the single value field", Query: "{ shop_get_version { value } }"},
 		},
 	},

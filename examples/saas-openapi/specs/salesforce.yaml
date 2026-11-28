@@ -1,0 +1,51 @@
+openapi: 3.0.3
+info:
+  title: Salesforce CRM
+  version: '1'
+paths:
+  /sobjects/Account/{record_id}:
+    get:
+      operationId: getSalesforceAccount
+      parameters:
+        - $ref: '#/components/parameters/RecordID'
+      responses:
+        '200':
+          description: Account record
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  Id: { type: string }
+                  Name: { type: string }
+                  OwnerId: { type: string }
+                  Industry: { type: string, nullable: true }
+                  Type: { type: string, nullable: true }
+  /sobjects/Opportunity/{record_id}:
+    get:
+      operationId: getSalesforceOpportunity
+      parameters:
+        - $ref: '#/components/parameters/RecordID'
+      responses:
+        '200':
+          description: Opportunity record
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  Id: { type: string }
+                  AccountId: { type: string }
+                  OwnerId: { type: string }
+                  Name: { type: string }
+                  StageName: { type: string }
+                  CloseDate: { type: string, format: date }
+                  Amount: { type: number, nullable: true }
+                  IsClosed: { type: boolean }
+components:
+  parameters:
+    RecordID:
+      name: record_id
+      in: path
+      required: true
+      schema: { type: string }

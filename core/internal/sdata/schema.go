@@ -361,7 +361,7 @@ func (s *DBSchema) addColumnRels(t DBTable) error {
 		switch {
 		case c.FKRecursive: // t.Name == c.FKeyTable:
 			rt = RelRecursive
-		case fc.UniqueKey:
+		case fc.UniqueKey || (fc.PrimaryKey && !ft.HasCompositePK()):
 			rt = RelOneToOne
 		default:
 			rt = RelOneToMany

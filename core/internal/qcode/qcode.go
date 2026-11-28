@@ -1481,7 +1481,7 @@ func (co *Compiler) checkPartitionFilter(qc *QCode, sel *Select) {
 		}
 		col := sel.Ti.Columns[cid]
 
-		ex := &Exp{Op: OpGreaterOrEquals}
+		ex := newExpOp(OpGreaterOrEquals)
 		ex.Left.Col = col
 		ex.Right.ValType = ValPartitionBound
 		ex.Right.Val = strconv.Itoa(sel.Ti.PartitionRangeDays)

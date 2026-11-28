@@ -1944,9 +1944,11 @@ GraphJin supports operational databases, warehouses, and CQL/NoSQL systems throu
 | Cassandra / Keyspaces | CQL-native | Single-table PK | Partition-bound polling | Limited CQL | No | No | No |
 | Snowflake | Yes | Yes | No | No | No | No | Yes |
 | BigQuery | Experimental queries | No | No | Limited | No | No | No |
+| Amazon Redshift | Experimental queries | No | No | Limited | No | No | No |
+| Databricks SQL | Experimental queries | No | No | Limited | No | No | No |
 | CockroachDB | Yes | Yes | Yes | Yes | Yes | No | No |
 
-Also works with: **AWS Aurora/RDS**, **Google Cloud SQL**, **YugabyteDB**. Snowflake supports key pair (JWT) authentication and SHOW-based catalog discovery/paging. BigQuery support is experimental and read-only: schema discovery and queries over a `bigquery://project/dataset` connection string, with no mutations, subscriptions or transactions; the demo runs BigQuery sources on a local simulator. Redshift is not in this table: it has an experimental dialect in the tree, but `deeporg serve` has no driver for it yet. Cassandra / Keyspaces support CQL-native queries, partition-bound polling subscriptions, and single-table primary-key writes; aggregates, full scans, OR-style cross-partition filters, full-text, and GIS remain outside the generic surface.
+Also works with: **AWS Aurora/RDS**, **Google Cloud SQL**, **YugabyteDB**. Snowflake supports key pair (JWT) authentication and SHOW-based catalog discovery/paging. BigQuery support is experimental and read-only: schema discovery and queries over a `bigquery://project/dataset` connection string, with no mutations, subscriptions or transactions; the demo runs BigQuery sources on a local simulator. Redshift and Databricks SQL expose experimental read-only warehouse sources. Cassandra / Keyspaces support CQL-native queries, partition-bound polling subscriptions, and single-table primary-key writes; aggregates, full scans, OR-style cross-partition filters, full-text, and GIS remain outside the generic surface.
 
 ### Cross-Database Joins
 

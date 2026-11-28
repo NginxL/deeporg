@@ -198,6 +198,16 @@ func normalizeServiceSources(conf *Config) error {
 	if conf == nil {
 		return nil
 	}
+	for i := range conf.Core.Sources {
+		source := &conf.Core.Sources[i]
+		if source.CanonicalKind() != sourcecap.KindDatabase {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(source.Type)) {
+		case "redshift", "databricks":
+			source.ReadOnly = true
+		}
+	}
 	if !conf.managedArtifactStore {
 		return conf.Core.NormalizeSources()
 	}

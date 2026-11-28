@@ -56,7 +56,7 @@ func NewDB(conf *Config, openDB bool, log *zap.SugaredLogger, fs core.FS) (*sql.
 // detectDBType detects the database type from the connection string and updates conf.DBType
 func detectDBType(conf *Config) {
 	if cs := conf.DB.ConnString; cs != "" {
-		if strings.HasPrefix(cs, "postgres://") || strings.HasPrefix(cs, "postgresql://") || conf.DB.Type == "postgres" {
+		if conf.DBType != "redshift" && (strings.HasPrefix(cs, "postgres://") || strings.HasPrefix(cs, "postgresql://") || conf.DB.Type == "postgres") {
 			conf.DBType = "postgres"
 		}
 		if strings.HasPrefix(cs, "mysql://") {
@@ -80,6 +80,12 @@ func detectDBType(conf *Config) {
 		}
 		if strings.HasPrefix(cs, "clickhouse://") {
 			conf.DBType = "clickhouse"
+		}
+		if strings.HasPrefix(cs, "redshift://") {
+			conf.DBType = "redshift"
+		}
+		if strings.HasPrefix(cs, "databricks://") {
+			conf.DBType = "databricks"
 		}
 		if strings.HasPrefix(cs, bigquerydriver.Scheme) {
 			conf.DBType = "bigquery"
@@ -120,8 +126,12 @@ func initDBDriver(conf *Config, openDB, useTelemetry bool, fs core.FS) (*dbConf,
 		dc, err = initClickhouse(conf, openDB, useTelemetry, fs)
 	case "bigquery":
 		dc, err = initBigQuery(conf, openDB, useTelemetry, fs)
+	case "redshift":
+		dc, err = initRedshift(conf)
+	case "databricks":
+		dc, err = initDatabricks(conf)
 	default:
-		return nil, fmt.Errorf("unsupported database type %q: supported types are postgres, mysql, mariadb, mssql, sqlite, oracle, mongodb, snowflake, cassandra, clickhouse, bigquery", conf.DBType)
+		return nil, fmt.Errorf("unsupported database type %q: supported types are postgres, mysql, mariadb, mssql, sqlite, oracle, mongodb, snowflake, cassandra, clickhouse, bigquery, redshift, databricks", conf.DBType)
 	}
 
 	if err != nil {

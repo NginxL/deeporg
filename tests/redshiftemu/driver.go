@@ -21,6 +21,11 @@ func NewConnector(conf Config) driver.Connector {
 	return hostedemu.NewConnector(conf, redshift.NewAdapter())
 }
 
+// NewLegacyConnector supports the historical experimental mutations and subscriptions.
+func NewLegacyConnector(conf Config) driver.Connector {
+	return hostedemu.NewConnector(conf, redshift.NewLegacyAdapter())
+}
+
 func CapturePath(dir, testName string) string {
 	return hostedemu.CapturePath(dir, testName)
 }

@@ -674,7 +674,11 @@
 						"oracle",
 						"mongodb",
 						"snowflake",
+						"bigquery",
+						"redshift",
+						"databricks",
 						"cassandra",
+						"clickhouse",
 						"codesql"
 					],
 					"title": "Type"
@@ -1656,6 +1660,12 @@
 				},
 				"expose_top_level": {
 					"type": "boolean"
+				},
+				"next_page_path": {
+					"type": "string"
+				},
+				"max_pages": {
+					"type": "integer"
 				},
 				"expose_mutation": {
 					"type": "boolean",

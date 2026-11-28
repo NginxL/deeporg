@@ -71,7 +71,7 @@ func NewCaller(op *OpDescriptor, baseURL string, auth AuthProvider, lim *limiter
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	if op != nil && (op.Mode == OpModeMutation || op.TextResponse) {
+	if op != nil && (op.Mode == OpModeMutation || op.TextResponse || len(op.NextPagePath) != 0) {
 		httpClient = clientWithoutRedirects(httpClient)
 	}
 	timeout := httpClient.Timeout
@@ -110,6 +110,9 @@ func clientWithoutRedirects(client *http.Client) *http.Client {
 func (c *Caller) Call(ctx context.Context, p CallParams) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	if len(c.op.NextPagePath) != 0 {
+		return c.callPages(ctx, p)
+	}
 	result, err := c.call(ctx, p, false)
 	if err != nil {
 		return nil, err
@@ -170,10 +173,18 @@ func (c *Caller) CallMutation(ctx context.Context, p CallParams) (CallResult, er
 }
 
 func (c *Caller) call(ctx context.Context, p CallParams, mutation bool) (CallResult, error) {
+	target, err := c.buildURL(p)
+	if err != nil {
+		return CallResult{}, err
+	}
+	return c.callURL(ctx, p, target, mutation)
+}
+
+func (c *Caller) callURL(ctx context.Context, p CallParams, target string, mutation bool) (CallResult, error) {
 	if p.RequestID == "" {
 		p.RequestID = NewRequestID()
 	}
-	result, err := c.doOnce(ctx, p)
+	result, err := c.doOnce(ctx, p, target)
 	if err != nil {
 		return result, mutationCallError(ctx, mutation, err)
 	}
@@ -182,7 +193,7 @@ func (c *Caller) call(ctx context.Context, p CallParams, mutation bool) (CallRes
 		if rerr := c.auth.OnUnauthorized(ctx); rerr != nil {
 			return result, fmt.Errorf("openapi: auth invalidate: %w", rerr)
 		}
-		result, err = c.doOnce(ctx, p)
+		result, err = c.doOnce(ctx, p, target)
 		result.RetryCount = 1
 		if err != nil {
 			return result, mutationCallError(ctx, mutation, err)
@@ -206,7 +217,7 @@ func (c *Caller) call(ctx context.Context, p CallParams, mutation bool) (CallRes
 // doOnce builds and executes a single HTTP request. Separated out so
 // the 401-retry path can call it twice without re-building the URL
 // every time we need a defensive copy of the response body.
-func (c *Caller) doOnce(ctx context.Context, p CallParams) (CallResult, error) {
+func (c *Caller) doOnce(ctx context.Context, p CallParams, target string) (CallResult, error) {
 	result := CallResult{RequestID: p.RequestID, RequestBytes: int64(len(p.BodyJSON))}
 	requestLimit := c.op.MaxRequestBytes
 	if requestLimit <= 0 {
@@ -220,15 +231,11 @@ func (c *Caller) doOnce(ctx context.Context, p CallParams) (CallResult, error) {
 	}
 	defer c.limiter.release()
 
-	urlStr, err := c.buildURL(p)
-	if err != nil {
-		return result, err
-	}
 	var body io.Reader
 	if len(p.BodyJSON) != 0 {
 		body = bytes.NewReader(p.BodyJSON)
 	}
-	req, err := http.NewRequestWithContext(ctx, c.op.Method, urlStr, body)
+	req, err := http.NewRequestWithContext(ctx, c.op.Method, target, body)
 	if err != nil {
 		return result, err
 	}
@@ -383,17 +390,27 @@ func (c *Caller) buildURL(p CallParams) (string, error) {
 // at the end of the path. Raw messages preserve numeric precision and avoid
 // decoding values that do not participate in the result path.
 func stripResultPath(body []byte, path []string) ([]byte, error) {
+	return lookupResultPath(body, path, false)
+}
+
+func lookupResultPath(body []byte, path []string, optional bool) ([]byte, error) {
 	var value json.RawMessage
 	if err := json.Unmarshal(body, &value); err != nil {
 		return nil, err
 	}
 	for _, key := range path {
+		if optional && bytes.Equal(value, []byte("null")) {
+			return nil, nil
+		}
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(value, &object); err != nil || object == nil {
 			return nil, fmt.Errorf("expected object at result_path step %q", key)
 		}
 		next, ok := object[key]
 		if !ok {
+			if optional {
+				return nil, nil
+			}
 			return nil, fmt.Errorf("result_path key %q not found in response", key)
 		}
 		value = next

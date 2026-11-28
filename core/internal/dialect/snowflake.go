@@ -299,6 +299,10 @@ func (d *SnowflakeDialect) renderOrderByCore(ctx Context, sel *qcode.Select) {
 	}
 }
 
+func (d *SnowflakeDialect) RenderJSONRowOrder(ctx Context, sel *qcode.Select) {
+	d.renderOrderByCore(ctx, sel)
+}
+
 func (d *SnowflakeDialect) RenderFromEdge(ctx Context, sel *qcode.Select) {
 	ctx.WriteString(`LATERAL (SELECT `)
 	for i, col := range sel.Ti.Columns {

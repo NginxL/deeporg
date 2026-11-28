@@ -3,11 +3,16 @@ package psql
 import (
 	"strconv"
 
+	"github.com/dosco/graphjin/core/v3/internal/dialect"
 	"github.com/dosco/graphjin/core/v3/internal/qcode"
 	"github.com/dosco/graphjin/core/v3/internal/sdata"
 )
 
 func (c *compilerContext) renderColumns(sel *qcode.Select) {
+	c.renderJoinColumns(sel, c.renderSelectedColumns(sel))
+}
+
+func (c *compilerContext) renderSelectedColumns(sel *qcode.Select) int {
 	i := 0
 	for _, f := range sel.Fields {
 		// Skip __gj_id in outer SELECT when aggregation is active. Two
@@ -42,7 +47,7 @@ func (c *compilerContext) renderColumns(sel *qcode.Select) {
 		c.renderTypename(sel)
 		i++
 	}
-	c.renderJoinColumns(sel, i)
+	return i
 }
 
 func (c *compilerContext) renderStdColumn(sel *qcode.Select, f qcode.Field) {
@@ -396,6 +401,8 @@ func (c *compilerContext) renderJSONFields(sel *qcode.Select) {
 				isJSON := f.Col.Type == "json" || f.Col.Array
 				c.dialect.RenderJSONField(c, f.FieldName, "__sr_"+strconv.Itoa(int(sel.ID)), f.FieldName, false, isJSON)
 			}
+		} else if typed, ok := c.dialect.(dialect.TypedJSONField); ok {
+			typed.RenderTypedJSONField(c, "__sr_"+strconv.Itoa(int(sel.ID)), f.FieldName, f)
 		} else {
 			c.renderJSONField(f.FieldName, sel.ID)
 		}

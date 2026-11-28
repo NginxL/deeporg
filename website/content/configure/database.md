@@ -23,7 +23,7 @@ sources:
 
 ## Supported database types
 
-DeepORG has configuration examples for PostgreSQL, MySQL/MariaDB, SQLite, Oracle, SQL Server, MongoDB, Snowflake, BigQuery, ClickHouse, and CodeSQL sources.
+See the [database support matrix](/reference/database-support/) for the available sources and the features each one supports.
 
 For a step-by-step setup of one database, from connection string to an AI client, see the [guides by database](/guides/).
 
@@ -49,6 +49,39 @@ sources:
     encrypt: true
     trust_server_certificate: false
 ```
+
+## Amazon Redshift
+
+Use the hostname of your Redshift cluster or workgroup and the name of the database you want to read.
+
+```yaml
+sources:
+  - name: redshift_analytics
+    kind: database
+    type: redshift
+    connection_string: redshift://warehouse.example.com:5439/analytics
+    user: ${REDSHIFT_USER}
+    password: ${REDSHIFT_PASSWORD}
+    read_only: true
+```
+
+The connection defaults to port `5439` and verifies the server's TLS certificate and hostname. Use [table mapping](#table-mapping) and [explicit relationships](#explicit-relationships) to declare keys and joins for the tables you expose.
+
+## Databricks SQL
+
+Use your workspace hostname, SQL warehouse ID, and Unity Catalog catalog and schema.
+
+```yaml
+sources:
+  - name: databricks_analytics
+    kind: database
+    type: databricks
+    connection_string: databricks://workspace.cloud.databricks.com/WAREHOUSE_ID?catalog=main&schema=analytics
+    password: ${DATABRICKS_TOKEN}
+    read_only: true
+```
+
+The token's principal needs permission to use the SQL warehouse and read the tables. DeepORG discovers accessible tables in the selected catalog and uses the schema in the URL for unqualified names.
 
 ## Table mapping
 

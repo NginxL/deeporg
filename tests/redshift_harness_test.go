@@ -8,7 +8,7 @@ import (
 )
 
 func startRedshiftDB(context.Context) (func(context.Context) error, *sql.DB, error) {
-	db := sql.OpenDB(redshiftemu.NewConnector(redshiftemu.Config{
+	db := sql.OpenDB(redshiftemu.NewLegacyConnector(redshiftemu.Config{
 		SeedPath: "./redshift.sql",
 		Backend:  redshiftemu.BackendDuckDB,
 		Fallback: redshiftemu.FallbackStrict,
