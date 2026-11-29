@@ -13,6 +13,10 @@ const (
 	runtimeExecutorRequestKey  = "graphjinExecutorRequest"
 )
 
+// refusedFinalNotice opens the line a model is shown when its final() was not
+// accepted (discoveryState.gateFinalization).
+const refusedFinalNotice = "final() was not accepted: "
+
 const runtimeResultRecoveryInstructions = `Number.toLocaleString and Intl formatting are unsupported in this Goja runtime. For currency, use (Number(cents) / 100).toFixed(2) and let the answer stage render it. If a query succeeds but later JavaScript fails, its actual result remains at globalThis.graphjinLastExecution.result.data. Read that result and finalize without another catalog lookup or query. Never substitute a placeholder number for unavailable data.`
 
 // graphJinCodeRuntime keeps GraphJin execution evidence available across Ax's
@@ -240,7 +244,7 @@ func (s *graphJinCodeSession) Execute(code string, options map[string]ax.Value) 
 					}
 				}
 			}
-			return map[string]any{
+			refused := map[string]any{
 				"kind": "result",
 				"result": map[string]any{
 					"graphjin_protocol": protocolCode,
@@ -249,6 +253,13 @@ func (s *graphJinCodeSession) Execute(code string, options map[string]ax.Value) 
 					"attempt":           runtimeFinalEvidenceValue(result),
 				},
 			}
+			if protocolCode == "database_computation_required" {
+				// A step's result is not shown to the next model call; what it
+				// printed is. Without this line the model sees "(no output)"
+				// after its final() and cannot tell it was refused, or why.
+				refused["logs"] = []any{refusedFinalNotice + publicMessage}
+			}
+			return refused
 		}
 	}
 	if s.executorStage && completionType == "askclarification" && s.clarificationNudge != nil {

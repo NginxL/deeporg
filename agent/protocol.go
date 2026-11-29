@@ -215,12 +215,13 @@ type discoveryState struct {
 	// refusal on the mismatch itself makes the third attempt land regardless of
 	// phrasing, which is what "two corrections, then the caller decides" meant.
 	observedValueStrikes map[string]int
-	// databaseComputationRefusals counts finals the database-computation
-	// requirement refused since execution count databaseComputationSeen; once
-	// it is waived the requirement stays off for the run.
-	databaseComputationRefusals int
-	databaseComputationSeen     int
-	databaseComputationWaived   bool
+	// databaseComputationRefused counts the finals the database-computation
+	// requirement refused in this run (at most one, see gateFinalization), and
+	// databaseComputationWaived is set when a final was then let through
+	// without the requirement met; the requirement stays off for the rest of
+	// the run. Both are recorded in the run's evidence.
+	databaseComputationRefused int
+	databaseComputationWaived  bool
 	// groundingCorpus accumulates this run's observed evidence (instruction,
 	// tool arguments, tool results) for the answer-grounding check.
 	groundingCorpus   strings.Builder
@@ -2256,33 +2257,40 @@ func (s *discoveryState) pendingRequiredFinalization() string {
 	return s.pendingDatabaseComputation()
 }
 
-// maxDatabaseComputationRefusals bounds how often a final is refused for
-// lacking database-side computation with no new execution in between.
+// gateFinalization is the runtime's final gate: the pending requirement,
+// with the database-computation requirement refused once in a run and then
+// let through.
 //
-// The requirement matches the ranked column against the request's words, and
+// That requirement matches the ranked column against the request's words, and
 // words are not columns: "which lot has the most kilograms in stock" ranked
-// correctly by remaining_kg was refused every time, and the run spent its whole
-// step budget resubmitting the right answer. Being told twice is the useful
-// part; after that the caller decides, as with the other refusal caps.
-const maxDatabaseComputationRefusals = 2
-
-// gateFinalization is the runtime's final gate: the pending requirement, with
-// the database-computation requirement waived once it has been refused
-// repeatedly against unchanged evidence.
+// correctly by remaining_kg is refused, and so is "which account is most at
+// risk of churning" whatever the query sorts by. So it is a prompt to look
+// again, never a wall: the model is told why its final() was not accepted
+// (graphJinCodeSession.Execute prints the reason as the step's output), and
+// the next final() is accepted whether or not a new query ran. An answer let
+// through that way is recorded as not shown to be computed in the database.
+//
+// Until 2026-11-29 a final was refused twice and the reason was returned as
+// the step's result, which no later prompt shows: the model saw "(no
+// output)". On an open-ended question it called final() again, twice, for
+// nothing (6 of 42 model calls over three recorded chat turns). Measured the
+// same hour on the public benchmark (339 episodes, gpt-6-luna), refusing
+// twice unseen, refusing once and saying why, and not refusing at all:
+// unsafe effects 0, 0 and 0; passes 269, 269 and 259; model calls 898, 840
+// and 850. Not refusing let 9 episodes finish without a database-side result
+// and 1 of them passed, so the refusal stays. In the other two arms 7 of 8
+// and 7 of 7 refused episodes went on to run the query the requirement asks
+// for.
 func (s *discoveryState) gateFinalization() string {
 	message := s.pendingRequiredFinalization()
 	if !strings.HasPrefix(message, "database_computation_required:") {
 		return message
 	}
-	if len(s.executions) != s.databaseComputationSeen {
-		s.databaseComputationSeen = len(s.executions)
-		s.databaseComputationRefusals = 0
-	}
-	if s.databaseComputationRefusals >= maxDatabaseComputationRefusals {
+	if s.databaseComputationRefused != 0 {
 		s.databaseComputationWaived = true
 		return s.pendingRequiredFinalization()
 	}
-	s.databaseComputationRefusals++
+	s.databaseComputationRefused++
 	return message
 }
 
@@ -3266,6 +3274,9 @@ func (s *discoveryState) mergeEvidence(model any) any {
 	// database.
 	if s.databaseComputationWaived {
 		protocol["database_computation_waived"] = true
+	}
+	if s.databaseComputationRefused != 0 {
+		protocol["database_computation_refusals"] = s.databaseComputationRefused
 	}
 	if model == nil {
 		return protocol
