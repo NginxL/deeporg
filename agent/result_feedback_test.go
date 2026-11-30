@@ -184,3 +184,113 @@ func TestResultFeedbackPolicies(t *testing.T) {
 		}
 	}
 }
+
+// queryRecordingRuntime keeps the query each execute_graphql call was given.
+type queryRecordingRuntime struct {
+	feedbackRuntime
+	got []string
+}
+
+func (r *queryRecordingRuntime) ExecuteGraphQL(ctx context.Context, args map[string]any) (any, error) {
+	r.got = append(r.got, stringFromMap(args, "query"))
+	return r.feedbackRuntime.ExecuteGraphQL(ctx, args)
+}
+
+// A run that reads results on a fresh turn is sent the names Ax answers
+// itself, and a call by one of those names reaches its handler in an
+// envelope. A run that writes one program keeps GraphJin's own handlers, which
+// take the arguments the code wrote. The function must be given its query by
+// either spelling, in both kinds of run.
+func TestAFunctionGetsItsArgumentsByEitherName(t *testing.T) {
+	const query = "query { accounts { id name } }"
+	for _, mode := range []string{"", "lookups"} {
+		for _, name := range []string{"execute_graphql", axFlatFunctionNamespace + ".execute_graphql"} {
+			lookup := `const d = await query_catalog({id:'table:app:main.accounts'});`
+			run := ` const r = await ` + name + `({query:'` + query + `'}); await final('Answer from the rows.', {rows: r.data});`
+			// One program when the whole of it runs; the look-up ends the
+			// block when its result is read first.
+			responses := []string{`{"javascriptCode":"` + lookup + run + `"}`, reply}
+			if mode != "" {
+				responses = []string{`{"javascriptCode":"` + lookup + `"}`, `{"javascriptCode":"` + run + `"}`, reply}
+			}
+			rt := &queryRecordingRuntime{}
+			rec := &recordingClient{responses: responses}
+			rt.client = rec
+			runner := newAgent(
+				Config{Provider: "openai", APIKeyEnv: "GRAPHJIN_UNUSED", TimeoutSeconds: 50, MaxSteps: 6},
+				rt,
+				WithClientFactory(func(Config) (ax.AIClient, error) { return rec, nil }),
+				WithResultFeedback(mode),
+			)
+			if _, err := runner.Run(context.Background(), Request{Instruction: "Which accounts do we have?", Capabilities: profileWithRoleAndRoots("user")}); err != nil {
+				t.Fatalf("%q %s: %v", mode, name, err)
+			}
+			if len(rt.got) != 1 || rt.got[0] != query {
+				t.Errorf("feedback %q, called as %s: the function was given %q, want its query", mode, name, rt.got)
+			}
+		}
+	}
+}
+
+// Ax writes the standing instructions for the stage that writes code, and
+// they differ by whether the runtime reads a result on a fresh turn. Ax
+// v25.4.14 and v25.4.15 told every run to write one call and end the block:
+// every suite here passed, and the data agent took two to three times the
+// steps (45 questions on gpt-6-luna, 2026-11-29: 31 to 34 answered in one
+// step before, 1 after). So the wording each kind of run is given is checked
+// here. A reworded Ax fails this test; read the new wording before changing
+// the phrases.
+func TestAOneProgramRunIsNotToldToEndTheBlockAfterACall(t *testing.T) {
+	const pause, together = "end the block", "can appear alongside other code"
+	off := runWithFeedback(t, "", &feedbackRuntime{}, oneProgram, reply)
+	prompt := dumpAXValue(off.calls[0].values)
+	if strings.Contains(prompt, pause) || !strings.Contains(prompt, together) {
+		t.Errorf("one program: told to end the block after a call: %v, told calls can share a block: %v; want false and true",
+			strings.Contains(prompt, pause), strings.Contains(prompt, together))
+	}
+	lookups := runWithFeedback(t, "lookups", &feedbackRuntime{}, oneProgram, queryAndFinish, reply)
+	prompt = dumpAXValue(lookups.calls[0].values)
+	if !strings.Contains(prompt, pause) || strings.Contains(prompt, together) {
+		t.Errorf("look-ups first: told to end the block after a call: %v, told calls can share a block: %v; want true and false",
+			strings.Contains(prompt, pause), strings.Contains(prompt, together))
+	}
+}
+
+// A step that prints more than the runtime keeps is cut, and the model has to
+// be told so: Ax's JavaScript runtime keeps 16,384 bytes and ends them with
+// "[truncated from N bytes; log a slice or fewer fields instead]". Ax v25.4.14
+// began sending every block a smaller limit of its own (observationChars,
+// 12,000), which cuts first and leaves only "...". That took the notice out
+// of every prompt (47 of 590 benchmark steps carried it before, none after)
+// and discovery tasks on the public benchmark fell from 24 and 23 of 39 to
+// 14. A run that writes one program is not sent that limit.
+func TestALongStepOutputSaysItWasCutAndHow(t *testing.T) {
+	const notice = "log a slice or fewer fields instead"
+	long := `{"javascriptCode":"const d = await query_catalog({id:'table:app:main.accounts'}); console.log('x'.repeat(20000));"}`
+	rec := runWithFeedback(t, "", &feedbackRuntime{}, long, queryAndFinish, reply)
+	if len(rec.calls) < 2 {
+		t.Fatalf("model calls: %d, want the step after the long output", len(rec.calls))
+	}
+	prompt := dumpAXValue(rec.calls[1].values)
+	if !strings.Contains(prompt, notice) {
+		t.Errorf("the step after a 20,000 character output is not told it was cut (longest run of x: %d)", longestRun(prompt, 'x'))
+	}
+	if got := longestRun(prompt, 'x'); got < 16000 {
+		t.Errorf("the output kept %d characters, want the runtime's 16,384 bytes less its notice", got)
+	}
+}
+
+func longestRun(s string, c byte) int {
+	best, run := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == c {
+			run++
+			if run > best {
+				best = run
+			}
+			continue
+		}
+		run = 0
+	}
+	return best
+}

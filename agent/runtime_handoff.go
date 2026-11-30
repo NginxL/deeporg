@@ -149,6 +149,74 @@ func registerAxCallable(base *axgoja.Runtime, name string, handler func(ax.Value
 	}
 }
 
+// blockOptionsSession corrects the options Ax sends with every block for the
+// way GraphJin runs it.
+//
+// readsResults is whether this runtime reads a function's result on a fresh
+// turn (SupportsObservationBoundaries).
+//
+// When it does, Ax lists the names it registered its own wrapper under
+// ("agentCallables": utils.execute_graphql and the rest). A call by one of
+// those names is handed to its handler in an envelope, and the reply is
+// unpacked into what the block reads and what the next model call is shown.
+// Each function is also bound under its bare name, the spelling GraphJin's
+// instructions use, and Ax does not know those names: called bare, a function
+// ran but ended no block. So the bare names are added.
+//
+// When it does not, the run writes one program and what it prints is all the
+// next model call sees of it. Ax still sends that run a limit on the printed
+// output ("observationChars", 12,000 by default), and the runtime cuts there
+// with "...". Its own limit is 16,384 bytes and ends with "[truncated from N
+// bytes; log a slice or fewer fields instead]", which is what tells the model
+// to ask for less. The smaller limit is removed so the runtime's own applies.
+// Public benchmark, gpt-6-luna, 2026-11-30, 339 episodes a run: with Ax's
+// limit 259 passes and 14 of 39 discovery tasks; without it 273 and 270, and
+// 21 and 22; on the Ax before the limit 280 and 268, and 24 and 23.
+type blockOptionsSession struct {
+	ax.CodeSession
+	readsResults bool
+}
+
+func (s blockOptionsSession) Execute(code string, options map[string]ax.Value) ax.Value {
+	return s.CodeSession.Execute(code, s.blockOptions(options))
+}
+
+func (s blockOptionsSession) blockOptions(options map[string]ax.Value) map[string]ax.Value {
+	names, listed := options[axAgentCallablesOption]
+	_, limited := options[axObservationCharsOption]
+	if s.readsResults && !listed || !s.readsResults && !limited {
+		return options
+	}
+	out := make(map[string]ax.Value, len(options))
+	for key, value := range options {
+		out[key] = value
+	}
+	if !s.readsResults {
+		delete(out, axObservationCharsOption)
+		return out
+	}
+	list := anySlice(normalizeValue(names))
+	withBare := make([]ax.Value, 0, 2*len(list))
+	for _, item := range list {
+		name, ok := item.(string)
+		if !ok {
+			continue
+		}
+		withBare = append(withBare, name)
+		if bare, qualified := strings.CutPrefix(name, axFlatFunctionNamespace+"."); qualified && bare != "" {
+			withBare = append(withBare, bare)
+		}
+	}
+	out[axAgentCallablesOption] = withBare
+	return out
+}
+
+// The block options Ax sets that blockOptionsSession corrects.
+const (
+	axAgentCallablesOption   = "agentCallables"
+	axObservationCharsOption = "observationChars"
+)
+
 func (r *graphJinCodeRuntime) CreateSession(globals map[string]ax.Value, options map[string]ax.Value) (ax.CodeSession, error) {
 	session, err := r.base.CreateSession(globals, options)
 	if err != nil {
@@ -157,7 +225,7 @@ func (r *graphJinCodeRuntime) CreateSession(globals map[string]ax.Value, options
 	inputs := mapValue(globals["inputs"])
 	context := mapValue(inputs["context"])
 	return &graphJinCodeSession{
-		base:                   session,
+		base:                   blockOptionsSession{CodeSession: session, readsResults: r.feedback},
 		lastExecution:          r.lastExecution,
 		handoffFallback:        r.handoffFallback,
 		onDistilledResult:      r.onDistilledResult,

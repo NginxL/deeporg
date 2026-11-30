@@ -74,6 +74,10 @@ github.com/ax-llm/ax/packages/go v0.0.0-20261106202408-3ad7b69947e0 h1:d+XnKqhbG
 github.com/ax-llm/ax/packages/go v0.0.0-20261106202408-3ad7b69947e0/go.mod h1:dMQJNsAs4WqQTLoZzr4W0JXx6ULZqcDq8C71XFrihvc=
 github.com/ax-llm/ax/packages/go v0.0.0-20261118171305-8dbb33d64629 h1:i2wh0DlVSwjvhxHmSSXRM9STZgFGdeixXMOEgfoktQQ=
 github.com/ax-llm/ax/packages/go v0.0.0-20261118171305-8dbb33d64629/go.mod h1:dMQJNsAs4WqQTLoZzr4W0JXx6ULZqcDq8C71XFrihvc=
+github.com/ax-llm/ax/packages/go v0.0.0-20261129090810-bea1604b3d12 h1:RhyNhiH00y46dlZjZk7bt48zzGVD1bmkefaapb3D6iE=
+github.com/ax-llm/ax/packages/go v0.0.0-20261129090810-bea1604b3d12/go.mod h1:dMQJNsAs4WqQTLoZzr4W0JXx6ULZqcDq8C71XFrihvc=
+github.com/ax-llm/ax/packages/go v0.0.0-20261130010819-2be21fe89ade h1:BLJ9WQKjF7a6VfU7qpoFiZrOVAf4DLZdjIJzo/BYxkE=
+github.com/ax-llm/ax/packages/go v0.0.0-20261130010819-2be21fe89ade/go.mod h1:dMQJNsAs4WqQTLoZzr4W0JXx6ULZqcDq8C71XFrihvc=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
