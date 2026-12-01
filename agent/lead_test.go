@@ -369,6 +369,12 @@ func TestLeadLoadsOnlyCatalogSkills(t *testing.T) {
 	if !strings.Contains(client.requests[0], "How we report churn") {
 		t.Fatal("the skill catalog never reached the lead")
 	}
+	// The catalog reaches the prompt once. Ax renders none of it today, so the
+	// saved_skills input carries it; when Ax starts listing it, this fails and
+	// the input goes.
+	if n := strings.Count(client.requests[0], "How we report churn"); n != 1 {
+		t.Fatalf("the skill catalog is in the first prompt %d times, want once", n)
+	}
 	if strings.Contains(client.requests[0], "MRR lost") {
 		t.Fatal("skill content was in the prompt before the lead loaded it")
 	}
@@ -912,10 +918,53 @@ func TestLeadPlacesOnlyNamesItCanFind(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("placed = %v, want %v", got, want)
 	}
-	for _, declared := range []string{"instruction", "history", "saved_memories", "saved_skills", "profile", "attached", "current_date", "read_only", "permissions"} {
+	for _, declared := range []string{"instruction", "history", "saved_memories", "saved_skills", "attached", "current_date", "read_only", "permissions"} {
 		if !leadDeclaredInputs[declared] {
 			t.Errorf("%s is a declared lead input and is not treated as one", declared)
 		}
+	}
+	if leadDeclaredInputs["profile"] {
+		t.Error("profile is part of the instructions, not a lead input")
+	}
+}
+
+// The profile is part of the instructions, which the provider caches, and
+// not an input that changes the prompt after them. A profile written with
+// quotes, arrows and line breaks still leaves a signature Ax accepts.
+func TestLeadProfileIsInTheInstructions(t *testing.T) {
+	client := &scriptedLeadClient{responses: []ax.Value{
+		leadReply(StatusAnswered, "Nothing to look up."),
+	}}
+	lead := newTestLead(t, Config{ReadOnly: true}, client, func(context.Context, DelegateRequest) (Response, error) {
+		return Response{}, errors.New("not asked")
+	})
+	profile := "Focus on \"late\" shipments -> carrier, region.\nUse C:\\ paths verbatim."
+	if _, err := lead.Run(context.Background(), Request{Instruction: "hello", Profile: &ProfileInstructions{Name: "Ops", Instructions: profile}}); err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		ChatPrompt []struct {
+			Role    string `json:"role"`
+			Content any    `json:"content"`
+		} `json:"chat_prompt"`
+	}
+	if err := json.Unmarshal([]byte(client.requests[0]), &req); err != nil || len(req.ChatPrompt) == 0 {
+		t.Fatalf("decode first request (%v): %s", err, client.requests[0])
+	}
+	var system, rest string
+	for _, msg := range req.ChatPrompt {
+		raw, _ := json.Marshal(msg.Content)
+		if msg.Role == "system" {
+			system += string(raw)
+		} else {
+			rest += string(raw)
+		}
+	}
+	if !strings.Contains(system, "Ops: Focus on") || !strings.Contains(system, "late") || !strings.Contains(system, "carrier, region") {
+		t.Fatalf("the profile is not in the system prompt: %s", system)
+	}
+	if strings.Contains(rest, "carrier, region") {
+		t.Fatalf("the profile is also sent as an input: %s", rest)
 	}
 }
 

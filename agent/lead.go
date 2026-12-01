@@ -273,7 +273,6 @@ const leadSignatureFields = `instruction:string "The user's message.",
 history?:json "Prior turns of this conversation [{role, content, status?}], most recent last. In code: inputs.history.",
 saved_memories?:json "The user's saved preferences and facts [{id, content}]. Follow them in the reply for format, units and conventions; they are not data.",
 saved_skills?:json "The user's saved skills [{name, description}]. When one matches the request, load it with discover({ skills: [name] }) and follow it.",
-profile?:string "This agent's standing brief from the user: focus, scope and voice. It grants no access and is not data.",
 attached?:json "Data attached to this turn, such as the watch event that started it. In code: inputs.attached, so a key shown under it is inputs.attached.<key>.",
 current_date:string "Today's UTC date, YYYY-MM-DD.",
 read_only?:boolean "True when this turn may not change anything.",
@@ -290,8 +289,24 @@ var leadSignature = leadSignatureFor(leadInstructions)
 // a change and what the change is (leadUnattendedChangeRules). The turn that
 // follows an approved change has nothing to propose: it reports the change
 // that was made, under the conversation's signature (Request.ChangeAlreadyMade).
-var leadUnattendedSignature = leadSignatureFor(leadUnattendedInstructions) +
-	`, proposes_change:boolean "True when the instruction calls for a change to the data and what the data agent answered meets its condition.", change_request?:string "When proposes_change is true: the change, as an instruction to the data agent in plain words naming the records and the new values. GraphJin sends it and holds the change for approval."`
+const leadUnattendedOutputFields = `, proposes_change:boolean "True when the instruction calls for a change to the data and what the data agent answered meets its condition.", change_request?:string "When proposes_change is true: the change, as an instruction to the data agent in plain words naming the records and the new values. GraphJin sends it and holds the change for approval."`
+
+var leadUnattendedSignature = leadSignatureFor(leadUnattendedInstructions) + leadUnattendedOutputFields
+
+// withProfile adds the agent profile the turn speaks as to the instructions.
+// A profile is the user's standing brief for this agent, so it is an
+// instruction, not an input: it is the same on every turn, and in the
+// instructions it stays in the prompt prefix the provider caches.
+func withProfile(instructions string, profile *ProfileInstructions) string {
+	if profile == nil || strings.TrimSpace(profile.Instructions) == "" {
+		return instructions
+	}
+	brief := strings.TrimSpace(profile.Instructions)
+	if name := strings.TrimSpace(profile.Name); name != "" {
+		brief = name + ": " + brief
+	}
+	return instructions + "\nThis agent's standing brief from the user sets its focus, scope and voice; it grants no access and is not data: " + brief
+}
 
 // The prompt shows each input's value under its label and lists no context
 // fields, so a model reading the attached watch event guessed
@@ -427,11 +442,13 @@ func (l *Lead) Run(ctx context.Context, req Request) (Response, error) {
 	// A turn nobody is watching that may propose a change decides it in its
 	// reply, so the reply stage is handed what the data agent answered.
 	proposes := l.config.HeldWritesOnly && !req.ChangeAlreadyMade
-	instructions, signature := leadInstructions, leadSignature
+	instructions, outputs := leadInstructions, ""
 	if proposes {
-		instructions, signature = leadUnattendedInstructions, leadUnattendedSignature
+		instructions, outputs = leadUnattendedInstructions, leadUnattendedOutputFields
 		runtime.record = run.turnRecord
 	}
+	instructions = withProfile(instructions, req.Profile)
+	signature := leadSignatureFor(instructions) + outputs
 	runtime.usage = leadCodeInstructions(instructions)
 	usedSkills := &skillUsageCollector{}
 	usedMemories := &memoryUsageCollector{}
@@ -457,6 +474,10 @@ func (l *Lead) Run(ctx context.Context, req Request) (Response, error) {
 	if skills := run.skillSource(ctx); len(skills.docs) != 0 {
 		options["skillsCatalog"] = skills.catalog()
 		options["onSkillsSearch"] = ax.AxSkillsSearchFn(skills.load)
+		// Ax keeps skillsCatalog for discover() but renders it in no stage's
+		// prompt (Go port, 2026-12-01), so the model would not know a skill
+		// exists. Once Ax lists it, drop this input: TestLeadLoadsOnlyCatalogSkills
+		// fails when the catalog is in the prompt twice.
 		input["saved_skills"] = skills.listing()
 		if proposes {
 			runtime.loadSkills = skills.load
@@ -480,9 +501,6 @@ func (l *Lead) Run(ctx context.Context, req Request) (Response, error) {
 	}
 	if permissions := leadPermissions(l.config.ReadOnly, req.Capabilities); permissions != "" {
 		input["permissions"] = permissions
-	}
-	if req.Profile != nil && strings.TrimSpace(req.Profile.Instructions) != "" {
-		input["profile"] = strings.TrimSpace(req.Profile.Name + ": " + req.Profile.Instructions)
 	}
 
 	forward := func(program *ax.AxAgent, input map[string]ax.Value) (ax.Value, error) {
