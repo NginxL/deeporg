@@ -307,6 +307,7 @@ var querySyntaxReference = QuerySyntaxReference{
 			{Description: "Filter with OR", Query: "{ products(where: { or: { name: { ilike: \"%phone%\" }, name: { ilike: \"%tablet%\" } } }) { id } }"},
 			{Description: "Filter with NOT", Query: "{ products(where: { not: { price: { is_null: true } } }) { id } }"},
 			{Description: "Filter on relationship", Query: "{ products(where: { owner: { email: { eq: $email } } }) { id } }"},
+			{Description: "Several conditions on one related row (all must hold for the same row)", Query: "{ order_items(where: { orders: { status: { eq: \"shipped\" }, ordered_at: { gte: $from } } }) { count_id } }"},
 			{Description: "Filter with IN list", Query: "{ products(where: { id: { in: $ids } }) { id name } }", Variables: "{\"ids\": [1, 2, 3]}"},
 			{Description: "Full-text search", Query: "{ products(search: \"wireless\") { id name } }"},
 			{Description: "JSON field filter", Query: "{ products(where: { metadata: { has_key: \"color\" } }) { id } }"},

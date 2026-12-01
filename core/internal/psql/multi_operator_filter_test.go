@@ -16,6 +16,12 @@ func TestMultiOperatorFilterMatchesExplicitAndAcrossDialects(t *testing.T) {
 			`{ products(where: { or: [{ and: [{ price: { gt: 10 } }, { price: { lt: 20 } }] }, { id: { eq: 1 } }] }) { id } }`},
 		{"relationship", `{ users(where: { products: { price: { gte: 10, lte: 20 } } }) { id } }`,
 			`{ users(where: { products: { and: [{ price: { gte: 10 } }, { price: { lte: 20 } }] } }) { id } }`},
+		// Several columns of one related row: both hold for the same product,
+		// not each for some product.
+		{"relationship columns", `{ users(where: { products: { price: { gte: 10 }, id: { gt: 1 } } }) { id } }`,
+			`{ users(where: { products: { and: [{ price: { gte: 10 } }, { id: { gt: 1 } }] } }) { id } }`},
+		{"relationship columns in or", `{ users(where: { or: [{ products: { price: { gte: 10 }, id: { gt: 1 } } }, { id: { eq: 1 } }] }) { id } }`,
+			`{ users(where: { or: [{ products: { and: [{ price: { gte: 10 } }, { id: { gt: 1 } }] } }, { id: { eq: 1 } }] }) { id } }`},
 	}
 	for _, dialect := range []string{"postgres", "mysql", "sqlite", "mariadb", "oracle", "mssql", "mongodb"} {
 		for _, tc := range cases {

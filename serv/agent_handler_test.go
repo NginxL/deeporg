@@ -16,6 +16,7 @@ import (
 	"github.com/dosco/graphjin/core/v3"
 	"github.com/dosco/graphjin/serv/v3/internal/mcpcompat/mcp"
 	"github.com/dosco/graphjin/serv/v3/internal/mcpcompat/server"
+	jwt "github.com/golang-jwt/jwt/v5"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -521,6 +522,50 @@ func TestAgentRESTNoAuthRunsAsAnon(t *testing.T) {
 	}
 	if runner.req.Capabilities.Authenticated {
 		t.Fatal("no-auth request should not be marked authenticated")
+	}
+}
+
+// An agentic server answers only people who signed in: an anonymous turn
+// would spend model calls on the server's key while reading nothing.
+func TestAgenticServerAsksAnonymousCallersToSignIn(t *testing.T) {
+	runner := &scriptedAgentRunner{resp: gjagent.Response{Status: gjagent.StatusAnswered, Answer: "ok"}}
+	withScriptedAgentRunner(t, runner)
+
+	conf := &Config{
+		Core: core.Config{
+			Mode:    modeAgentic,
+			Sources: []core.SourceConfig{{Name: "graphjin", Kind: "database", Type: "sqlite"}},
+		},
+		Serv: Serv{
+			Auth:  Auth{Type: "jwt", JWT: JWTConfig{Secret: sourceModeHTTPJWTSecret}},
+			Agent: AgentConfig{Enabled: true},
+		},
+	}
+	ah, err := auth.NewAuthHandlerFunc(conf.Auth)
+	if err != nil {
+		t.Fatalf("new auth handler: %v", err)
+	}
+	hs := newAgentHTTPTestService(conf)
+
+	req := httptest.NewRequest(http.MethodPost, routeAgent, strings.NewReader(`{"instruction":"how many customers"}`))
+	rec := httptest.NewRecorder()
+	hs.Agent(ah).ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "sign in") {
+		t.Fatalf("anonymous agent request = %d %s, want 401 asking to sign in", rec.Code, rec.Body.String())
+	}
+	if runner.ctx != nil {
+		t.Fatal("the agent ran for an anonymous caller")
+	}
+
+	req = httptest.NewRequest(http.MethodPost, routeAgent, strings.NewReader(`{"instruction":"how many customers"}`))
+	req.Header.Set("Authorization", "Bearer "+signSourceModeJWT(t, jwt.MapClaims{"sub": "user-1"}))
+	rec = httptest.NewRecorder()
+	hs.Agent(ah).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signed-in agent request = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if got := runner.ctx.Value(core.UserIDKey); got != "user-1" {
+		t.Fatalf("auth context user_id = %v, want user-1", got)
 	}
 }
 

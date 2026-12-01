@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dosco/graphjin/core/v3"
+	jwt "github.com/golang-jwt/jwt/v5"
 	"go.uber.org/zap"
 )
 
@@ -97,10 +98,16 @@ func TestIsSourcesUsedMCPOnlyHidesLegacyRESTSurfaces(t *testing.T) {
 func TestAgentRouteRegistration(t *testing.T) {
 	handler := newLegacySurfaceRouteHandler(t, &Config{
 		Core: core.Config{Mode: "agentic", Sources: []core.SourceConfig{{Name: "graphjin", Kind: "database", Type: "sqlite"}}},
-		Serv: Serv{MCP: MCPConfig{Disable: true}, Agent: AgentConfig{Enabled: true}},
+		Serv: Serv{
+			MCP:   MCPConfig{Disable: true},
+			Agent: AgentConfig{Enabled: true},
+			Auth:  Auth{Type: "jwt", JWT: JWTConfig{Secret: sourceModeHTTPJWTSecret}},
+		},
 	})
 
+	// An agentic server answers only signed-in callers.
 	req := httptest.NewRequest(http.MethodPost, routeAgent, strings.NewReader(`{"instruction":"find customers"}`))
+	req.Header.Set("Authorization", "Bearer "+signSourceModeJWT(t, jwt.MapClaims{"sub": "user-1"}))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code == http.StatusNotFound {
@@ -118,6 +125,7 @@ func TestAgentRouteRegistration(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodPost, routeAgent, strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+signSourceModeJWT(t, jwt.MapClaims{"sub": "user-1"}))
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {

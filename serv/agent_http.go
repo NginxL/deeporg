@@ -161,6 +161,13 @@ func (s1 *HttpService) apiV1Agent(ns *string) http.Handler {
 			writeAgentError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		// An agentic server answers only people who signed in. A caller with no
+		// identity can read nothing there, yet every turn spends model calls on
+		// the server's key, so it is turned away before anything runs.
+		if effectiveMode(s.conf) == modeAgentic && !auth.IsAuth(r.Context()) {
+			writeAgentError(w, http.StatusUnauthorized, "sign in to ask the agent")
+			return
+		}
 
 		var req gjagent.Request
 		// thread_id is a service-level field: it selects a persistent thread

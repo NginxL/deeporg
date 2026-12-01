@@ -108,6 +108,24 @@ func (co *Compiler) compileExpNode(
 	return root, needsUser, nil
 }
 
+// relatedRowAnd returns node with its conditions gathered under one "and"
+// list, leaving the parsed query itself unchanged.
+func relatedRowAnd(node *graph.Node) *graph.Node {
+	out := *node
+	list := &graph.Node{Type: graph.NodeList, Name: "and", Parent: &out}
+	list.Children = make([]*graph.Node, 0, len(node.Children))
+	for _, child := range node.Children {
+		item := &graph.Node{Type: graph.NodeObj, Parent: list}
+		c := *child
+		c.Parent = item
+		item.Children = []*graph.Node{&c}
+		list.Children = append(list.Children, item)
+	}
+	out.Children = []*graph.Node{list}
+	out.CMap = nil
+	return &out
+}
+
 func newExp() *Exp {
 	ex := &Exp{Op: OpNop}
 	ex.Left.ID = -1
@@ -175,6 +193,10 @@ func (ast *aexpst) parseNode(av aexp, node *graph.Node, selID int32) (*Exp, erro
 				}
 				return ex, nil
 			}
+			// Several conditions under a related table hold for the same
+			// related row: { orders: { status: …, ordered_at: … } } reads as
+			// { orders: { and: [{ status: … }, { ordered_at: … }] } }.
+			node = relatedRowAnd(node)
 		}
 		if len(node.Children) != 1 {
 			return nil, fmt.Errorf("[Where] invalid operation: %s", name)

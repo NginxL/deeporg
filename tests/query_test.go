@@ -529,6 +529,30 @@ func Example_queryWithWhereOnRelatedTable() {
 	// Output: {"products":[{"id":2,"owner":{"email":"user2@test.com","id":2}},{"id":3,"owner":{"email":"user3@test.com","id":3}}]}
 }
 
+// Several conditions on one related table need no explicit "and".
+func Example_queryWithSeveralConditionsOnRelatedTable() {
+	gql := `query {
+		users(where: { products: { price: { gt: 12 }, id: { lt: 5 } } }, order_by: { id: asc }) {
+			id
+		}
+	}`
+
+	conf := newConfig(&core.Config{DBType: dbType, DisableAllowList: true})
+	gj, err := core.NewGraphJin(conf, db)
+	if err != nil {
+		panic(err)
+	}
+	defer gj.Close()
+
+	res, err := gj.GraphQL(context.Background(), gql, nil, nil)
+	if err != nil {
+		fmt.Println(err)
+	} else {
+		printJSON(res.Data)
+	}
+	// Output: {"users":[{"id":2},{"id":3},{"id":4}]}
+}
+
 func Example_queryWithAlternateFieldNames() {
 	gql := `query {
 		comments(limit: 2, order_by: { id: asc }) {
