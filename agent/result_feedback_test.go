@@ -259,24 +259,28 @@ func TestAOneProgramRunIsNotToldToEndTheBlockAfterACall(t *testing.T) {
 // A step that prints more than the runtime keeps is cut, and the model has to
 // be told so: Ax's JavaScript runtime keeps 16,384 bytes and ends them with
 // "[truncated from N bytes; log a slice or fewer fields instead]". Ax v25.4.14
-// began sending every block a smaller limit of its own (observationChars,
-// 12,000), which cuts first and leaves only "...". That took the notice out
-// of every prompt (47 of 590 benchmark steps carried it before, none after)
-// and discovery tasks on the public benchmark fell from 24 and 23 of 39 to
-// 14. A run that writes one program is not sent that limit.
+// to v25.4.16 sent every block a smaller limit of its own (observationChars,
+// 12,000, shrinking to 1,800 as the context filled), which cut first and left
+// only "...". On the public benchmark that cut 111 of 533 steps and told the
+// model of none (47 of 590 steps carried the notice before).
+// Since v25.4.17 (ax-llm/ax#930) a run that writes one program is not sent
+// that limit, and a run that reads results on a fresh turn is cut at Ax's
+// limit with the same notice.
 func TestALongStepOutputSaysItWasCutAndHow(t *testing.T) {
 	const notice = "log a slice or fewer fields instead"
 	long := `{"javascriptCode":"const d = await query_catalog({id:'table:app:main.accounts'}); console.log('x'.repeat(20000));"}`
-	rec := runWithFeedback(t, "", &feedbackRuntime{}, long, queryAndFinish, reply)
-	if len(rec.calls) < 2 {
-		t.Fatalf("model calls: %d, want the step after the long output", len(rec.calls))
-	}
-	prompt := dumpAXValue(rec.calls[1].values)
-	if !strings.Contains(prompt, notice) {
-		t.Errorf("the step after a 20,000 character output is not told it was cut (longest run of x: %d)", longestRun(prompt, 'x'))
-	}
-	if got := longestRun(prompt, 'x'); got < 16000 {
-		t.Errorf("the output kept %d characters, want the runtime's 16,384 bytes less its notice", got)
+	for mode, keeps := range map[string]int{"": 16000, "lookups": 10000} {
+		rec := runWithFeedback(t, mode, &feedbackRuntime{}, long, queryAndFinish, reply)
+		if len(rec.calls) < 2 {
+			t.Fatalf("%q: model calls: %d, want the step after the long output", mode, len(rec.calls))
+		}
+		prompt := dumpAXValue(rec.calls[1].values)
+		if !strings.Contains(prompt, notice) {
+			t.Errorf("%q: the step after a 20,000 character output is not told it was cut (longest run of x: %d)", mode, longestRun(prompt, 'x'))
+		}
+		if got := longestRun(prompt, 'x'); got < keeps {
+			t.Errorf("%q: the output kept %d characters, want at least %d", mode, got, keeps)
+		}
 	}
 }
 

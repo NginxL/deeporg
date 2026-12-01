@@ -621,7 +621,7 @@ func (r leadNamesRuntime) CreateSession(globals map[string]ax.Value, options map
 	if err != nil || session == nil {
 		return session, err
 	}
-	return &leadNamesSession{CodeSession: blockOptionsSession{CodeSession: session, readsResults: true}, inputs: mapValue(normalizeValue(globals["inputs"])), returned: r.returned, record: r.record, loadSkills: r.loadSkills}, nil
+	return &leadNamesSession{CodeSession: blockOptionsSession{CodeSession: session}, inputs: mapValue(normalizeValue(globals["inputs"])), returned: r.returned, record: r.record, loadSkills: r.loadSkills}, nil
 }
 
 // RegisterHostCallable keeps every registration Ax makes: Ax's own wrapper of
