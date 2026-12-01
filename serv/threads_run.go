@@ -173,6 +173,7 @@ func (r *threadRun) execute(ctx context.Context, runner graphjinAgentRunner, req
 	resp, err := runner.Run(agentCtx, req)
 	close(stopMonitor)
 	<-monitorDone
+	logFailedDelegations(s, "thread", resp)
 
 	// A cancel through this replica cancels runCtx without the monitor seeing
 	// it, so read the stored status once more before deciding.

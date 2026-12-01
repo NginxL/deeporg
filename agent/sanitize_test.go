@@ -175,6 +175,22 @@ func TestProviderClassificationFallsBackToMessageForUnclaimedStatus(t *testing.T
 	}
 }
 
+// A data agent that runs out of its time reaches ax as a network failure whose
+// message names the deadline. Seen on a live server: five of six failed
+// questions said "failed in transport" while every one was a timeout.
+func TestProviderClassificationCallsADeadlineATimeoutEvenAsANetworkError(t *testing.T) {
+	deadline := ax.AxError{Category: "network", Message: `Post "https://api.openai.com/v1/responses": context deadline exceeded`}
+	for name, err := range map[string]error{
+		"message": fmt.Errorf("Generate failed: %w", error(deadline)),
+		"typed":   fmt.Errorf("chat: %w", errors.Join(error(ax.AxError{Category: "network", Message: "request aborted"}), context.DeadlineExceeded)),
+	} {
+		classification := ClassifyProviderError(err)
+		if classification.Code != ErrorCodeProviderTimeout {
+			t.Fatalf("%s: classification = %+v, want %s", name, classification, ErrorCodeProviderTimeout)
+		}
+	}
+}
+
 func TestProviderClassificationReadsTransportsWithoutStatus(t *testing.T) {
 	classification := ClassifyProviderError(fmt.Errorf("chat: %w", error(ax.AxError{Category: "network", Message: "socket hang up"})))
 	if classification.Code != ErrorCodeProviderTransport || !classification.Retryable {

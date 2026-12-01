@@ -1205,3 +1205,36 @@ func TestANonStreamedAgentRequestWaitsForTheLead(t *testing.T) {
 		t.Fatalf("with no configuration the connection is kept %s, want %s", got, want)
 	}
 }
+
+// Each question the data agent failed is logged with its reason, whether the
+// reply still holds typed errors or, after sanitizing, plain JSON values.
+func TestFailedDataAgentQuestionsAreLoggedWithTheirReason(t *testing.T) {
+	logCore, observed := observer.New(zap.WarnLevel)
+	logger := zap.New(logCore)
+	svc := &graphjinService{conf: &Config{}, log: logger.Sugar(), zlog: logger}
+
+	timeout := gjagent.ErrorInfo{Message: "The model provider did not respond before the configured timeout.", Extensions: map[string]any{"code": gjagent.ErrorCodeProviderTimeout}}
+	logFailedDelegations(svc, "rest", gjagent.Response{Data: map[string]any{"delegations": []any{
+		map[string]any{"question": "What was revenue in November?", "status": gjagent.StatusError, "errors": []gjagent.ErrorInfo{timeout}},
+		map[string]any{"question": "How many orders shipped?", "status": gjagent.StatusAnswered, "answer": "3"},
+		map[string]any{"question": "Which customers?", "status": gjagent.StatusError, "errors": []any{map[string]any{"message": "agent actor loop exceeded max steps", "extensions": map[string]any{"code": "agent_actor_steps_exhausted"}}}},
+		map[string]any{"question": "Anything else?", "status": gjagent.StatusError},
+	}}})
+
+	logs := observed.FilterMessage("data agent question failed").All()
+	if len(logs) != 3 {
+		t.Fatalf("logged %d failed questions, want 3: %+v", len(logs), logs)
+	}
+	want := map[int64]string{
+		1: "The model provider did not respond before the configured timeout. (provider_timeout)",
+		3: "agent actor loop exceeded max steps (agent_actor_steps_exhausted)",
+		4: "no reason was reported",
+	}
+	for _, entry := range logs {
+		fields := entry.ContextMap()
+		delegate, _ := fields["delegate"].(int64)
+		if got := fields["reason"]; got != want[delegate] {
+			t.Fatalf("delegate %d reason = %v, want %q", delegate, got, want[delegate])
+		}
+	}
+}

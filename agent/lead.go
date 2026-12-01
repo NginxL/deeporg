@@ -1506,6 +1506,11 @@ func (r *leadRun) finish(resp Response, usage any) Response {
 		if d.err != nil {
 			item["error"] = d.err.Error()
 		}
+		// The lead reads these reasons (modelView); the caller and the log
+		// need them too, or a failed question shows only "status": "error".
+		if len(d.resp.Errors) != 0 {
+			item["errors"] = d.resp.Errors
+		}
 		data = append(data, item)
 		evidence = append(evidence, map[string]any{
 			"delegate": d.index, "question": d.question, "trace_id": d.resp.TraceID, "evidence": d.resp.Evidence,

@@ -449,7 +449,56 @@ func sanitizeAgentResponse(conf gjagent.Config, resp gjagent.Response) gjagent.R
 	return gjagent.SanitizeResponse(resp, configuredAgentSecret(conf))
 }
 
+// logFailedDelegations writes one warning for each question the lead put to a
+// data agent that came back as an error. Without it the reason reaches only
+// the lead model, and the operator sees a turn that ended badly for no
+// visible cause.
+func logFailedDelegations(s *graphjinService, surface string, resp gjagent.Response) {
+	if s == nil || s.log == nil {
+		return
+	}
+	data, _ := resp.Data.(map[string]any)
+	items, _ := data["delegations"].([]any)
+	for i, raw := range items {
+		item, _ := raw.(map[string]any)
+		if item == nil || item["status"] != gjagent.StatusError {
+			continue
+		}
+		var reasons []string
+		if msg, _ := item["error"].(string); msg != "" {
+			reasons = append(reasons, msg)
+		}
+		// Sanitizing the response turns these into plain JSON values, so they
+		// are read back through JSON rather than by their Go type.
+		var errs []gjagent.ErrorInfo
+		if raw, err := json.Marshal(item["errors"]); err == nil {
+			_ = json.Unmarshal(raw, &errs)
+		}
+		for _, e := range errs {
+			reason := e.Message
+			if code, _ := e.Extensions["code"].(string); code != "" {
+				reason += " (" + code + ")"
+			}
+			reasons = append(reasons, reason)
+		}
+		if len(reasons) == 0 {
+			reasons = []string{"no reason was reported"}
+		}
+		question, _ := item["question"].(string)
+		if len(question) > 200 {
+			question = question[:200] + "…"
+		}
+		s.log.Warnw("data agent question failed",
+			"surface", surface,
+			"delegate", i+1,
+			"question", question,
+			"reason", gjagent.SanitizeText(strings.Join(reasons, "; "), configuredAgentSecret(agentConfigFromService(s.conf))),
+		)
+	}
+}
+
 func recordAgentUsageObservability(s *graphjinService, span trace.Span, surface string, conf gjagent.Config, resp gjagent.Response, duration time.Duration) {
+	logFailedDelegations(s, surface, resp)
 	if resp.Usage == nil {
 		return
 	}

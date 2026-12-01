@@ -1371,3 +1371,26 @@ func TestTurnSecondsIsTheLongestARequestMayRun(t *testing.T) {
 		t.Fatalf("the lead's turn limit is %d seconds, want 300", defaultLeadTimeoutSeconds)
 	}
 }
+
+// A question the data agent failed carries its reasons out of the turn, not
+// only into the lead's own prompt. Without them a caller saw
+// {"status": "error"} and nothing else, five times in one turn.
+func TestAFailedQuestionKeepsItsReasonsInTheReply(t *testing.T) {
+	timeout := ErrorInfo{Message: "The model provider did not respond before the configured timeout.", Extensions: map[string]any{"code": ErrorCodeProviderTimeout}}
+	run := &leadRun{delegations: []leadDelegation{
+		{index: 1, question: "What was revenue in November?", resp: Response{Status: StatusError, Errors: []ErrorInfo{timeout}}},
+		{index: 2, question: "How many orders shipped?", resp: Response{Status: StatusAnswered, Answer: "3"}},
+	}}
+	resp := run.finish(Response{Status: StatusAnswered, Answer: "3 orders shipped"}, nil)
+	items, _ := resp.Data.(map[string]any)["delegations"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("delegations = %#v", resp.Data)
+	}
+	failed := items[0].(map[string]any)
+	if failed["status"] != StatusError || !reflect.DeepEqual(failed["errors"], []ErrorInfo{timeout}) {
+		t.Fatalf("failed question = %#v, want its status and errors", failed)
+	}
+	if _, ok := items[1].(map[string]any)["errors"]; ok {
+		t.Fatalf("answered question carries errors: %#v", items[1])
+	}
+}

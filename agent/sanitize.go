@@ -217,8 +217,12 @@ func classifyAxEnvelope(err error, message string) (ProviderErrorClassification,
 		return ProviderErrorClassification{}, false
 	}
 	// No status reached us, but ax still names transports it failed to complete.
+	// A request cut off by the run's own deadline reaches ax as a network
+	// failure ("Post …: context deadline exceeded"); it is a timeout, and
+	// calling it a transport fault sends the reader looking at the network.
 	switch {
-	case envelope.Type == "AxAIServiceTimeoutError":
+	case envelope.Type == "AxAIServiceTimeoutError",
+		errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "deadline exceeded"):
 		return timeoutClassification, true
 	case envelope.Type == "AxAIServiceNetworkError", envelope.Category == "network":
 		return transportClassification, true
