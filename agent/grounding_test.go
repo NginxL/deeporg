@@ -271,7 +271,6 @@ func TestWatchSystemRootDidYouMeanRepairNamesCanonicalRootsAndRecovers(t *testin
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
 	runtime.state.catalogDetails = []string{"help:watches"}
-	runtime.state.securityRuntimeEvidence = true
 
 	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
 		"query": `query { watch_events_unseen { id watch_id seen } }`,
@@ -292,10 +291,11 @@ func TestWatchSystemRootDidYouMeanRepairNamesCanonicalRootsAndRecovers(t *testin
 	if last.Error == "" || !strings.Contains(last.Error, "gj_watch_event") {
 		t.Fatalf("repair action = %#v", last)
 	}
-	runtime.state.securityRuntimeEvidence = false
 	continuation := runtime.state.completionContinuation()
+	if strings.Contains(continuation, "help:security") {
+		t.Fatalf("the continuation must run the corrected query alone: %s", continuation)
+	}
 	for _, fragment := range []string{
-		`query_catalog({ids:["help:security","help:runtime"]})`,
 		`execute_graphql({"query":`,
 		`query { gj_watch_event(`,
 		`data_json`,
@@ -307,7 +307,6 @@ func TestWatchSystemRootDidYouMeanRepairNamesCanonicalRootsAndRecovers(t *testin
 	if runtime.state.pendingSystemRootQuery != "" {
 		t.Fatalf("system-root continuation was not consumed: %q", runtime.state.pendingSystemRootQuery)
 	}
-	runtime.state.securityRuntimeEvidence = true
 
 	corrected := `query { gj_watch_event(where: { seen: { eq: false } }, limit: 1) { id watch_id seen } }`
 	passed, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": corrected})

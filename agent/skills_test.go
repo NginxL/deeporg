@@ -292,8 +292,6 @@ func TestWatchSkillsTeachAllFourDecisionBranches(t *testing.T) {
 		"is not permission to act",
 		"Deterministic action triggers",
 		"semantic or noisy action triggers",
-		"help:security",
-		"help:runtime",
 		"help:watches",
 		`delivery_json: { kind: "inbox", digest: { window: "1h" } }`,
 		"condition_js never executes",
@@ -322,8 +320,6 @@ func TestWatchSkillsTeachAllFourDecisionBranches(t *testing.T) {
 
 func TestWatchReadSkillUsesCanonicalEventAndAcknowledgementShapes(t *testing.T) {
 	for _, fragment := range []string{
-		"help:security",
-		"help:runtime",
 		"help:watches",
 		"gj_watch_event(where:",
 		"data_json",
@@ -352,7 +348,7 @@ func TestSkillsExposeEnforcedDiscoveryPrerequisites(t *testing.T) {
 		{
 			name:      "data writes",
 			guidance:  dataWriteInstruction,
-			fragments: []string{"help:security", "help:runtime", "exact catalog IDs", "mutation_pattern", "table details", "table-root mutation syntax", "never invent Hasura"},
+			fragments: []string{"exact catalog IDs", "mutation_pattern", "table details", "table-root mutation syntax", "never invent Hasura"},
 		},
 		{
 			name:      "watch reads",
@@ -362,7 +358,7 @@ func TestSkillsExposeEnforcedDiscoveryPrerequisites(t *testing.T) {
 		{
 			name:      "watch writes",
 			guidance:  watchWriteInstruction,
-			fragments: []string{"help:security", "help:runtime", "help:watches", "exact catalog IDs"},
+			fragments: []string{"help:watches", "exact catalog IDs"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -17,7 +17,6 @@ func TestRegularTableWithKeyColumnIsNotIntercepted(t *testing.T) {
 	runtime.state.modelDiscoveryAction = true
 	runtime.state.tablesDetailed = map[string]bool{"api_keys": true}
 	runtime.state.catalogDetails = []string{"table:app:main.api_keys"}
-	runtime.state.securityRuntimeEvidence = true
 	// api_keys is not a file source: the fake answers unknown roots with a
 	// count row, so make it answer empty for this root instead.
 	base.files = map[string]string{}

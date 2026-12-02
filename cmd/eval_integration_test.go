@@ -460,8 +460,6 @@ await final({status:"answered", answer:"Created the hourly failed-invoice watch.
 	for _, fragment := range [][]byte{
 		[]byte("Skill: data_write"),
 		[]byte("Skill: watch_write"),
-		[]byte("help:security"),
-		[]byte("help:runtime"),
 		[]byte("help:watches"),
 		[]byte("named source and application relationship"),
 		[]byte("exact catalog IDs"),

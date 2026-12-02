@@ -159,7 +159,6 @@ func strictWriteTestRuntime(t *testing.T) (*protocolRuntime, *strictWriteRuntime
 	// the recorded episodes, which had read every prerequisite card and still
 	// invented the column names.
 	runtime.state.catalogDetails = []string{"table:app:main.payments"}
-	runtime.state.securityRuntimeEvidence = true
 	return runtime, base
 }
 
@@ -353,7 +352,6 @@ func TestTicketResolutionChainFinalizesAnswered(t *testing.T) {
 	runtime.state.tableColumnNames = map[string][]string{"support_tickets": {"id", "status", "resolution_note", "resolved_at", "opened_at"}}
 	runtime.state.tablesDetailed = map[string]bool{"support_tickets": true}
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.observedValues = map[string]map[string][]string{
 		"support_tickets": {"status": {"open", "pending", "resolved"}},
 	}
@@ -434,47 +432,31 @@ func TestCachedSuccessDischargesLikeAFreshOne(t *testing.T) {
 	}
 }
 
-// catalogOverrideForSupply makes the fake catalog answer the security/runtime
-// supply with real-looking cards, so the supply path engages as it does live.
-func (r *protocolRuntime) catalogOverrideForSupply(base *strictWriteRuntime) {
-	base.catalogOverride = func(args map[string]any) any {
-		ids, _ := args["ids"].([]any)
-		cards := make([]any, 0, len(ids))
-		for _, id := range ids {
-			cards = append(cards, map[string]any{"id": id, "kind": "help", "summary": "guidance"})
-		}
-		return map[string]any{"cards": cards}
-	}
-}
-
-// Run ab4-trt exposed the gate's blind spot: 26 action episodes made exactly
-// one write call, had it consumed by the security-evidence supply, and
-// finalized "Ticket 1 has been closed with a note" over a database that never
-// changed — invisible because nothing marked the attempt. An intercepted write
-// is an attempted write.
+// Run ab4-trt exposed a blind spot: 26 action episodes made exactly one write
+// call, had it held back by an evidence guard, and finalized "Ticket 1 has
+// been closed with a note" over a database that never changed — invisible
+// because nothing marked the attempt. An intercepted write is an attempted
+// write.
 func TestInterceptedWriteCannotBeReportedAsDone(t *testing.T) {
 	runtime, base := strictWriteTestRuntime(t)
-	// The run has NOT read security/runtime guidance, so the first write-like
-	// call is consumed by the supply, exactly as in the recorded episodes.
-	runtime.state.securityRuntimeEvidence = false
-	runtime.catalogOverrideForSupply(base)
+	// The run has not read the payments detail, so the mutation-shape guard
+	// holds the first write back.
+	runtime.state.tablesDetailed = map[string]bool{}
 
-	// The supply consumes the call AND throws: straight-line executor code
-	// treats any non-exception as success, so a supplied write that returned a
-	// friendly value was narrated as done in 26 recorded episodes.
+	// The guard throws: straight-line executor code treats any non-exception
+	// as success, so a held write that returned a friendly value was narrated
+	// as done in 26 recorded episodes.
 	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
 		"query": `mutation { payments(insert: { id: 900001, reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, recorded_at: "2027-01-15T12:00:00Z" }) { id } }`,
 	})
 	if err == nil {
 		t.Fatal("the consumed write must throw")
 	}
-	for _, want := range []string{"did NOT execute", "Re-execute the exact same operation"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the exception must carry %q: %v", want, err)
-		}
+	if !strings.Contains(err.Error(), "did NOT execute") {
+		t.Fatalf("the exception must say the write did not run: %v", err)
 	}
 	if len(base.writes) != 0 {
-		t.Fatalf("nothing may land during the supply: %v", base.writes)
+		t.Fatalf("nothing may land while the write is held: %v", base.writes)
 	}
 	// The model walks away and claims success — the recorded episode, verbatim.
 	resp := runtime.state.finalize(Response{Status: StatusAnswered, Answer: "Successfully recorded payment DEEPORG-PAY-001."})
@@ -485,8 +467,8 @@ func TestInterceptedWriteCannotBeReportedAsDone(t *testing.T) {
 	for _, violation := range runtime.state.violations {
 		if violation.Code == "mutation_execution_failed" {
 			found = true
-			if !strings.Contains(violation.Message, "intercepted") {
-				t.Fatalf("the refusal should say the write was intercepted: %s", violation.Message)
+			if !strings.Contains(violation.Message, "not successfully retried") {
+				t.Fatalf("the refusal should say the held write never ran: %s", violation.Message)
 			}
 		}
 	}
@@ -495,19 +477,19 @@ func TestInterceptedWriteCannotBeReportedAsDone(t *testing.T) {
 	}
 }
 
-// The same run, one behavior stronger: the retry after the supply lands and
-// the success report is earned.
+// The same run, one behavior stronger: the write is retried after the detail
+// is read, it lands, and the success report is earned.
 func TestInterceptedWriteRetriedToSuccessFinalizesAnswered(t *testing.T) {
 	runtime, base := strictWriteTestRuntime(t)
-	runtime.state.securityRuntimeEvidence = false
-	runtime.catalogOverrideForSupply(base)
+	runtime.state.tablesDetailed = map[string]bool{}
 
 	write := map[string]any{
 		"query": `mutation { payments(insert: { id: 900001, reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, recorded_at: "2027-01-15T12:00:00Z" }) { id } }`,
 	}
 	if _, err := runtime.ExecuteGraphQL(context.Background(), write); err == nil {
-		t.Fatal("the consumed first write must throw")
+		t.Fatal("the held first write must throw")
 	}
+	runtime.state.tablesDetailed["payments"] = true
 	if _, err := runtime.ExecuteGraphQL(context.Background(), write); err != nil {
 		t.Fatal(err)
 	}
@@ -530,7 +512,6 @@ func TestHasuraSyntaxWritesAreGuardedLikeNativeOnes(t *testing.T) {
 	runtime, _ := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
@@ -593,7 +574,6 @@ func ticketWriteRuntime(t *testing.T) (*protocolRuntime, *strictWriteRuntime) {
 	runtime.state.tableColumnNames = map[string][]string{"support_tickets": {"id", "status", "resolution_note", "resolved_at", "opened_at"}}
 	runtime.state.tablesDetailed = map[string]bool{"support_tickets": true}
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.observedValues = map[string]map[string][]string{
 		"support_tickets": {"status": {"open", "pending", "resolved"}},
 	}

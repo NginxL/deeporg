@@ -99,7 +99,6 @@ func TestGraphJinRuntimeAutoFinalizesAfterDuplicateGraceTurn(t *testing.T) {
 
 func TestGraphJinRuntimeExecutesDeterministicSystemRootRepair(t *testing.T) {
 	ready := false
-	catalogCalls := 0
 	executionCalls := 0
 	runtime := newGraphJinCodeRuntime(
 		nil, nil, nil, nil,
@@ -108,17 +107,9 @@ func TestGraphJinRuntimeExecutesDeterministicSystemRootRepair(t *testing.T) {
 				return ""
 			}
 			ready = false
-			return `globalThis.graphjinSystemRootPrerequisites = await query_catalog({ids:["help:security","help:runtime"]}); globalThis.graphjinSystemRootRepair = await execute_graphql({"query":"query { gj_watch_event(where: { seen: { eq: false } }) { id watch_id data_json seen } }"}); console.log(globalThis.graphjinSystemRootRepair);`
+			return `globalThis.graphjinSystemRootRepair = await execute_graphql({"query":"query { gj_watch_event(where: { seen: { eq: false } }) { id watch_id data_json seen } }"}); console.log(globalThis.graphjinSystemRootRepair);`
 		},
 	)
-	runtime.RegisterCallable(toolQueryCatalog, func(params ax.Value) (ax.Value, error) {
-		catalogCalls++
-		ids := anySlice(mapValue(params)["ids"])
-		if len(ids) != 2 || ids[0] != "help:security" || ids[1] != "help:runtime" {
-			t.Fatalf("catalog repair args = %+v", params)
-		}
-		return map[string]any{"cards": []any{map[string]any{"id": "help:security"}, map[string]any{"id": "help:runtime"}}}, nil
-	})
 	runtime.RegisterCallable(toolExecuteGraphQL, func(params ax.Value) (ax.Value, error) {
 		executionCalls++
 		query := stringFromMap(mapValue(params), "query")
@@ -141,8 +132,8 @@ func TestGraphJinRuntimeExecutesDeterministicSystemRootRepair(t *testing.T) {
 
 	ready = true
 	result := session.Execute(`console.log("model attempted watch_events_unseen");`, nil)
-	if catalogCalls != 1 || executionCalls != 1 {
-		t.Fatalf("deterministic repair calls catalog=%d execution=%d result=%+v", catalogCalls, executionCalls, result)
+	if executionCalls != 1 {
+		t.Fatalf("deterministic repair executions=%d result=%+v", executionCalls, result)
 	}
 }
 

@@ -6,8 +6,7 @@ import (
 )
 
 type unblockStepSpec struct {
-	step  UnblockStep
-	roots []string
+	step UnblockStep
 }
 
 func (s *discoveryState) buildRefusal(resp Response) *Refusal {
@@ -77,8 +76,6 @@ func refusalPriority(code string) int {
 		return 100
 	case "catalog_seed_failed", "catalog_seed_required":
 		return 90
-	case "security_runtime_discovery_required":
-		return 80
 	case "cross_source_detail_required":
 		return 75
 	case "workflow_detail_required", "mutation_evidence_required":
@@ -169,11 +166,6 @@ func unblockStepsForViolation(s *discoveryState, v protocolViolation) []unblockS
 				Reason: "Inspect every source selected by the distiller before authoring the cross-source operation.",
 			},
 		}}
-	case "security_runtime_discovery_required":
-		return []unblockStepSpec{
-			{step: UnblockStep{Tool: toolQueryCatalog, Args: map[string]any{"id": "help:security"}, Reason: "Inspect security guidance before write-capable GraphQL."}, roots: []string{systemRootSecurity}},
-			{step: UnblockStep{Tool: toolQueryCatalog, Args: map[string]any{"id": "help:runtime"}, Reason: "Inspect runtime guidance before write-capable GraphQL."}, roots: []string{systemRootRuntime}},
-		}
 	case "workflow_detail_required":
 		return []unblockStepSpec{{
 			step: UnblockStep{
@@ -234,9 +226,6 @@ func (s *discoveryState) filteredUnblockSteps(specs []unblockStepSpec) []Unblock
 			if !profileAllowsTool(profile, spec.step.Tool) {
 				continue
 			}
-			if !profileAllowsRoots(profile, spec.roots) {
-				continue
-			}
 			out = append(out, spec.step)
 		}
 		return out
@@ -271,21 +260,6 @@ func profileAllowsTool(profile *CapabilityProfile, tool string) bool {
 	return false
 }
 
-func profileAllowsRoots(profile *CapabilityProfile, roots []string) bool {
-	if len(roots) == 0 {
-		return true
-	}
-	if profile == nil {
-		return false
-	}
-	for _, root := range roots {
-		if !profileHasSystemRoot(profile, root) {
-			return false
-		}
-	}
-	return true
-}
-
 func lawfulAlternativeForViolation(v protocolViolation) string {
 	switch v.Code {
 	case "authenticated_required", "identity_variable_missing":
@@ -296,8 +270,6 @@ func lawfulAlternativeForViolation(v protocolViolation) string {
 		return "Use catalog detail and validation evidence before executing the write."
 	case "cross_source_detail_required":
 		return "Inspect every source selected by the distiller, then re-author the operation using only those exact source details."
-	case "security_runtime_discovery_required":
-		return "Read visible security/runtime guidance first; if those roots are not visible, ask an authorized operator to perform the write."
 	case "workflow_detail_required":
 		return "Inspect the selected workflow detail by id, then execute it through the governed workflow-execution root."
 	case "mutation_execution_failed":

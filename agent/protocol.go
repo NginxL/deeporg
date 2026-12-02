@@ -44,14 +44,13 @@ type protocolRuntime struct {
 }
 
 type discoveryState struct {
-	instruction             string
-	seedOK                  bool
-	seedResult              any
-	modelDiscoveryAction    bool
-	handedRows              bool // the server handed the run its subject rows (Request.ObservedRows)
-	catalogIDs              map[string]bool
-	catalogKinds            map[string]bool
-	securityRuntimeEvidence bool
+	instruction          string
+	seedOK               bool
+	seedResult           any
+	modelDiscoveryAction bool
+	handedRows           bool // the server handed the run its subject rows (Request.ObservedRows)
+	catalogIDs           map[string]bool
+	catalogKinds         map[string]bool
 	// A run's writes are accounted for at finalization: an "answered" final
 	// after nothing but failed writes reports work that never happened. Ten of
 	// fifteen action tasks in one benchmark run were lost to exactly that —
@@ -169,9 +168,6 @@ type discoveryState struct {
 	// crossSourceEvidenceSupplied keeps the one-shot fetch of source cards from
 	// repeating if the ids ever stop registering.
 	crossSourceEvidenceSupplied bool
-	// securityRuntimeEvidenceSupplied keeps the one-shot fetch of the security
-	// and runtime guidance cards from repeating if the ids ever stop registering.
-	securityRuntimeEvidenceSupplied bool
 	// systemRootDiscoverySupplied keeps the one-shot fetch of a system root's
 	// help contract from repeating; a run that cannot proceed from the supplied
 	// card must fail loudly on the normal refusal instead.
@@ -992,34 +988,6 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 		r.state.finishAction(action, "execute_graphql", args, nil, err)
 		return nil, err
 	}
-	if writeLikeGraphQL(query) && !r.state.securityRuntimeEvidence {
-		// The two prerequisite ids never vary, so the refusal round trip bought
-		// nothing: 35 episodes on the frozen suite paid it — about 1.8 extra
-		// turns and 43k extra tokens each — and every one then fetched the same
-		// two cards. Supply them instead, the treatment cross-source evidence
-		// already gets. The refusal below remains the fetch-failure fallback,
-		// and the requirement is still discharged only by content the catalog
-		// actually returned. This also converts the read-side false positives
-		// (writeLikeGraphQL matches read-only control-plane queries by
-		// substring) from a refusal the run was never taught about into the
-		// guidance itself.
-		if supplied, ok := r.supplySecurityRuntimeEvidence(ctx, args); ok {
-			// Throw, because a return value cannot interrupt straight-line
-			// executor code — writeLikeGraphQL also matches control-plane
-			// READS by substring, and those were answered "no unseen events
-			// found" over an inbox never read from exactly this supplied call.
-			r.state.noteInterceptedWrite(query, "the write was intercepted so security and runtime guidance could be supplied, and was not retried")
-			_ = supplied
-			return nil, fmt.Errorf("this call did NOT execute. GraphJin loaded the required security and runtime guidance into this run's evidence. Re-execute the exact same operation now; it will be permitted to run")
-		}
-		r.state.noteInterceptedWrite(query, "the write was refused pending security and runtime guidance and was not successfully retried")
-		details := map[string]any{"required": []any{"help:security", "help:runtime"}}
-		err := fmt.Errorf("this call did NOT execute: inspect the security and runtime guidance with query_catalog({ids:[\"help:security\",\"help:runtime\"]}) first, then re-execute the operation")
-		r.state.addViolation("security_runtime_discovery_required", err.Error(), "execute_graphql", true, details)
-		action := r.state.startAction("model", "execute_graphql", args)
-		r.state.finishAction(action, "execute_graphql", args, nil, err)
-		return nil, err
-	}
 	if !ContainsMutationOperation(query) {
 		// A join-only remote table cannot be queried at the top level: the table has
 		// no rows of its own, only a route through its parent. Run 969337b6 counted
@@ -1657,9 +1625,6 @@ func (s *discoveryState) recordCatalogWithRoutes(args map[string]any, out any, s
 	for _, id := range ids {
 		s.catalogDetails = appendUniqueString(s.catalogDetails, id)
 		s.catalogIDs[id] = true
-		if isSecurityRuntimeID(id) {
-			s.securityRuntimeEvidence = true
-		}
 	}
 	s.recordCatalogRows(out)
 	if len(ids) != 0 {
@@ -1780,7 +1745,6 @@ func (s *discoveryState) recordCatalogRows(out any) {
 	for _, card := range catalogCards(out) {
 		id := stringFromMap(card, "id")
 		kind := stringFromMap(card, "kind")
-		name := stringFromMap(card, "name")
 		// A remote_join relationship names the only route into its from-table.
 		// Remember it: a top-level query on that table cannot return data, and the
 		// interception that redirects it needs to know the parent.
@@ -1827,18 +1791,9 @@ func (s *discoveryState) recordCatalogRows(out any) {
 		}
 		if id != "" {
 			s.catalogIDs[id] = true
-			if isSecurityRuntimeID(id) {
-				s.securityRuntimeEvidence = true
-			}
 		}
 		if kind != "" {
 			s.catalogKinds[kind] = true
-		}
-		if kind == "system_capability" && strings.Contains(strings.ToLower(id+" "+name+" "+stringFromMap(card, "title")), "gj_security") {
-			s.securityRuntimeEvidence = true
-		}
-		if kind == "system_capability" && strings.Contains(strings.ToLower(id+" "+name+" "+stringFromMap(card, "title")), "gj_runtime") {
-			s.securityRuntimeEvidence = true
 		}
 	}
 }
@@ -2174,11 +2129,7 @@ func (s *discoveryState) completionContinuation() string {
 	}
 	if query := strings.TrimSpace(s.pendingSystemRootQuery); query != "" {
 		s.pendingSystemRootQuery = ""
-		prefix := ""
-		if !s.securityRuntimeEvidence {
-			prefix = `globalThis.graphjinSystemRootPrerequisites = await query_catalog({ids:["help:security","help:runtime"]}); `
-		}
-		return prefix + `globalThis.graphjinSystemRootRepair = await execute_graphql(` + stringify(map[string]any{"query": query}) + `); console.log(globalThis.graphjinSystemRootRepair);`
+		return `globalThis.graphjinSystemRootRepair = await execute_graphql(` + stringify(map[string]any{"query": query}) + `); console.log(globalThis.graphjinSystemRootRepair);`
 	}
 	if !s.completionReady || !s.answerReadyForCompletion() {
 		return ""
@@ -2308,8 +2259,6 @@ func (s *discoveryState) pendingRecoverableCatalogArgs() map[string]any {
 	switch violation.Code {
 	case "cross_source_detail_required":
 		next = catalogRepairNext(map[string]any{"ids": stringListFromDetails(violation.Details, "sources")}, "Inspect every source selected by the distiller.")
-	case "security_runtime_discovery_required":
-		next = catalogRepairNext(map[string]any{"ids": []any{"help:security", "help:runtime"}}, "Inspect write prerequisites.")
 	case "mutation_evidence_required":
 		next = s.mutationEvidenceNext(stringListFromDetails(violation.Details, "tables"))
 	case "workflow_detail_required":
@@ -2330,7 +2279,7 @@ func (s *discoveryState) primaryRecoverableExecutionViolation() (protocolViolati
 	}
 	var fallback protocolViolation
 	hasFallback := false
-	for _, code := range []string{"security_runtime_discovery_required", "cross_source_detail_required", "mutation_evidence_required", "workflow_detail_required"} {
+	for _, code := range []string{"cross_source_detail_required", "mutation_evidence_required", "workflow_detail_required"} {
 		for _, violation := range s.violations {
 			if violation.Blocking && violation.Code == code {
 				if s.recoverableExecutionEvidenceMissing(violation) {
@@ -2350,8 +2299,6 @@ func (s *discoveryState) recoverableExecutionEvidenceMissing(violation protocolV
 	switch violation.Code {
 	case "cross_source_detail_required":
 		return len(s.missingDistilledSourceDetails()) != 0
-	case "security_runtime_discovery_required":
-		return !s.securityRuntimeEvidence
 	case "mutation_evidence_required":
 		return len(s.missingMutationEvidence(stringListFromDetails(violation.Details, "tables"))) != 0
 	case "workflow_detail_required":
@@ -2727,7 +2674,7 @@ func (s *discoveryState) resolveSuccessfulExecutionViolations() {
 	for i := range s.violations {
 		violation := &s.violations[i]
 		switch violation.Code {
-		case "raw_graphql_catalog_required", "raw_graphql_discovery_required", "security_runtime_discovery_required", "cross_source_detail_required", "mutation_evidence_required", "workflow_detail_required",
+		case "raw_graphql_catalog_required", "raw_graphql_discovery_required", "cross_source_detail_required", "mutation_evidence_required", "workflow_detail_required",
 			// Both of these intercept one call and hand back what it needs to
 			// proceed. Leaving them out of this list made them terminal: the run
 			// could satisfy the guard, execute correctly, and still be forced to
@@ -3492,11 +3439,6 @@ func (s *discoveryState) noteInterceptedWrite(query, reason string) {
 	}
 }
 
-func isSecurityRuntimeID(id string) bool {
-	id = strings.ToLower(strings.TrimSpace(id))
-	return id == "help:security" || id == "help:runtime" || strings.Contains(id, "gj_security") || strings.Contains(id, "gj_runtime")
-}
-
 func writeLikeGraphQL(query string) bool {
 	lower := strings.ToLower(query)
 	return ContainsMutationOperation(query) ||
@@ -4224,40 +4166,6 @@ func (r *protocolRuntime) supplyCrossSourceEvidence(ctx context.Context, missing
 		"cards":             normalizeValue(mapValue(normalizeValue(out))["cards"]),
 		"sources":           missing,
 		"next":              "Re-execute the cross-source query now that every selected source has been inspected.",
-	}
-	action := r.state.startAction("model", "execute_graphql", queryArgs)
-	r.state.finishAction(action, "execute_graphql", queryArgs, result, nil)
-	return result, true
-}
-
-// supplySecurityRuntimeEvidence fetches the security and runtime guidance a
-// write-like operation requires and returns it once, rather than refusing so
-// the model can ask for two ids that never vary. The requirement is still
-// discharged only by content the catalog actually returned, so a catalog that
-// stops serving the cards falls back to the refusal.
-func (r *protocolRuntime) supplySecurityRuntimeEvidence(ctx context.Context, queryArgs map[string]any) (any, bool) {
-	if r == nil || r.state == nil || r.state.securityRuntimeEvidenceSupplied {
-		return nil, false
-	}
-	args := map[string]any{"ids": []any{"help:security", "help:runtime"}}
-	r.addNamespace(args)
-	out, err := r.base.QueryCatalog(ctx, args)
-	if err != nil || len(catalogCards(out)) == 0 {
-		return nil, false
-	}
-	r.state.recordCatalog(args, out, false)
-	if !r.state.securityRuntimeEvidence {
-		// The catalog answered without the guidance this guard tracks. Refuse as
-		// before — and leave the attempt unspent, so a run where the catalog
-		// recovers can still be helped.
-		return nil, false
-	}
-	r.state.securityRuntimeEvidenceSupplied = true
-	result := map[string]any{
-		"graphjin_protocol": "security_runtime_evidence_supplied",
-		"message":           "GraphJin fetched the security and runtime guidance this write-capable operation requires. Author the operation from the returned guidance, then execute it.",
-		"cards":             normalizeValue(mapValue(normalizeValue(out))["cards"]),
-		"next":              "Re-execute the operation now that security and runtime guidance has been inspected.",
 	}
 	action := r.state.startAction("model", "execute_graphql", queryArgs)
 	r.state.finishAction(action, "execute_graphql", queryArgs, result, nil)

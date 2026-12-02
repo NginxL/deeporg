@@ -990,69 +990,6 @@ func TestAnnotationMutationInputFieldsDistinguishVariableEditFromApproval(t *tes
 	}
 }
 
-func TestRunFiltersRefusalUnblockStepsByCapabilityProfile(t *testing.T) {
-	program := &fakeProgram{output: map[string]ax.Value{"status": StatusAnswered, "answer": "done"}}
-	// The security/runtime prerequisite is normally supplied rather than
-	// refused now; deny the two help cards so the refusal this test filters
-	// still occurs.
-	rt := &fakeRuntime{catalogOverride: func(args map[string]any) any {
-		for _, id := range detailIDsFromArgs(args) {
-			if id == "help:security" || id == "help:runtime" {
-				return map[string]any{"count": 0, "cards": []any{}}
-			}
-		}
-		return fakeCatalogResult(args)
-	}}
-	runner := newAgent(Config{TimeoutSeconds: 5}, rt,
-		WithClientFactory(func(Config) (ax.AIClient, error) { return fakeClient{}, nil }),
-		WithProgramFactory(func(_ string, options map[string]ax.Value) Program {
-			program.options = options
-			program.onForward = func(p *fakeProgram) {
-				callProgramTool(t, p, "query_catalog", map[string]ax.Value{"id": "help:discovery"})
-				_, _ = callProgramToolError(p, "execute_graphql", map[string]ax.Value{
-					"query": `mutation { products(insert: {name: "x"}) { id } }`,
-				})
-			}
-			return program
-		}),
-	)
-
-	resp, err := runner.Run(context.Background(), Request{
-		Instruction: "add a product",
-		Capabilities: &CapabilityProfile{
-			AvailableTools:       []string{toolQueryCatalog, toolExecuteGraphQL},
-			AllowedActions:       []string{CapabilityActionDataInsert},
-			AvailableSystemRoots: []string{systemRootCatalog},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if resp.Refusal == nil || resp.Refusal.Code != "security_runtime_discovery_required" {
-		t.Fatalf("refusal = %+v, want security_runtime_discovery_required", resp.Refusal)
-	}
-	// Root-scoped steps are hidden without those roots, but a retryable refusal
-	// still carries generic catalog-discovery steps limited to visible tools.
-	if len(resp.Refusal.Unblock) == 0 {
-		t.Fatalf("retryable refusal should fall back to generic unblock steps: %+v", resp.Refusal)
-	}
-	for _, step := range resp.Refusal.Unblock {
-		if step.Tool != toolQueryCatalog {
-			t.Fatalf("fallback step used non-visible tool %q: %+v", step.Tool, resp.Refusal.Unblock)
-		}
-	}
-	leak, err := json.Marshal(resp.Refusal)
-	if err != nil {
-		t.Fatalf("marshal refusal: %v", err)
-	}
-	if strings.Contains(string(leak), "gj_security") || strings.Contains(string(leak), "gj_runtime") {
-		t.Fatalf("refusal leaked hidden roots: %s", leak)
-	}
-	if !strings.Contains(resp.Refusal.LawfulAlternative, "authorized operator") {
-		t.Fatalf("lawful alternative = %q, want operator handoff", resp.Refusal.LawfulAlternative)
-	}
-}
-
 func TestExecuteGraphQLCapabilityDenialIsPolicyFinalAndNeverDispatched(t *testing.T) {
 	base := &successfulExecutionRuntime{}
 	profile := profileWithRoleAndRoots("user")
@@ -1106,8 +1043,8 @@ func TestPolicyFinalRefusal(t *testing.T) {
 func TestBlockingProtocolViolationDominatesActorLoopError(t *testing.T) {
 	state := newDiscoveryState("Execute a workflow only if the governed surface permits it.")
 	state.addViolation(
-		"security_runtime_discovery_required",
-		"inspect security/runtime catalog guidance before control-plane GraphQL",
+		"workflow_detail_required",
+		"inspect the workflow detail before executing it",
 		toolExecuteGraphQL,
 		true,
 		nil,
@@ -1119,7 +1056,7 @@ func TestBlockingProtocolViolationDominatesActorLoopError(t *testing.T) {
 	if resp.Status != StatusBlocked {
 		t.Fatalf("status = %q, want %q", resp.Status, StatusBlocked)
 	}
-	if resp.Refusal == nil || resp.Refusal.Code != "security_runtime_discovery_required" {
+	if resp.Refusal == nil || resp.Refusal.Code != "workflow_detail_required" {
 		t.Fatalf("refusal = %+v, want protocol violation", resp.Refusal)
 	}
 	if len(resp.Errors) < 2 || resp.Errors[0].Message != "agent actor loop exceeded max steps" {
@@ -1154,27 +1091,6 @@ func TestAccessErrorRefusalsArePolicyFinal(t *testing.T) {
 				t.Fatalf("identity refusal lawful alternative = %q", resp.Refusal.LawfulAlternative)
 			}
 		})
-	}
-}
-
-func TestNilCapabilityProfileHidesRootScopedUnblockSteps(t *testing.T) {
-	state := newDiscoveryState("write data")
-	state.addViolation("security_runtime_discovery_required", "inspect security/runtime catalog guidance before write-capable GraphQL", toolExecuteGraphQL, true, nil)
-
-	resp := state.finalize(Response{Status: StatusBlocked})
-	if resp.Refusal == nil || resp.Refusal.Code != "security_runtime_discovery_required" {
-		t.Fatalf("unexpected refusal: %+v", resp.Refusal)
-	}
-	// Root-scoped steps are hidden, replaced by generic discovery fallback.
-	if len(resp.Refusal.Unblock) == 0 {
-		t.Fatalf("retryable refusal should carry generic fallback steps: %+v", resp.Refusal)
-	}
-	data, err := json.Marshal(resp.Refusal)
-	if err != nil {
-		t.Fatalf("marshal refusal: %v", err)
-	}
-	if strings.Contains(string(data), "gj_security") || strings.Contains(string(data), "gj_runtime") {
-		t.Fatalf("refusal leaked hidden roots: %s", data)
 	}
 }
 
@@ -1320,7 +1236,6 @@ func TestDuplicateSuccessfulMutationIsNotExecutedTwice(t *testing.T) {
 	runtime := newProtocolRuntime(base, "Mark invoice INV-1 paid", "", 8, profileWithRoleAndRoots("user"), nil, CatalogSearchFeatures{})
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.catalogDetails = []string{"table:main:invoices"}
 	runtime.state.tablesDetailed["invoices"] = true
 	args := map[string]any{

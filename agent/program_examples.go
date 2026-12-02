@@ -32,7 +32,7 @@ func executorTrajectoryExamples() []ax.Value {
 				},
 				"executorRequest": "Create the requested watch and confirm it.",
 				"contextMetadata": "- context: object loaded in the runtime as inputs.context — catalog seed only, not live rows",
-				"actionLog":       "query_catalog: help:security, help:runtime, help:watches, table detail for orders read",
+				"actionLog":       "query_catalog: help:watches, table detail for orders read",
 			},
 			"output": map[string]ax.Value{
 				"javascriptCode": `// The request names the watch, its filter, and hourly inbox digests; quotes

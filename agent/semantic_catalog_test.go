@@ -404,61 +404,23 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 		return runtime
 	}
 
-	t.Run("security runtime evidence is supplied", func(t *testing.T) {
-		// The two prerequisite ids never vary, so the guard now fetches the
-		// guidance itself instead of refusing: supply, the treatment
-		// cross-source evidence already gets.
+	t.Run("a write needs no security or runtime guidance", func(t *testing.T) {
+		// GraphJin used to refuse the first write until help:security and
+		// help:runtime were read, then fetched them itself, kept them from
+		// the model and asked for the identical call again. The write now
+		// meets the guards that check the write itself.
 		runtime := newRuntime(t)
 		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
-		// The supply consumes the call AND throws: to straight-line executor
-		// code, any non-exception reads as a successful write.
 		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-			"query": `mutation { products(insert: {name: "x"}) { id } }`,
-		})
-		if err == nil || !strings.Contains(err.Error(), "Re-execute the exact same operation") {
-			t.Fatalf("first write should be consumed by the supply and thrown: %v", err)
-		}
-		if !runtime.state.securityRuntimeEvidence {
-			t.Fatal("the supply must record the guidance as evidence")
-		}
-		// The supplied evidence discharges the prerequisite: the identical
-		// re-execute progresses to the next guard on the write path instead of
-		// refusing security/runtime again.
-		_, err = runtime.ExecuteGraphQL(context.Background(), map[string]any{
 			"query": `mutation { products(insert: {name: "x"}) { id } }`,
 		})
 		if err == nil || !strings.Contains(err.Error(), "mutation-shape evidence") {
-			t.Fatalf("second write should progress to the mutation-evidence guard: %v", err)
+			t.Fatalf("the first write should meet the mutation-evidence guard: %v", err)
 		}
-	})
-
-	t.Run("security runtime refusal stands when the cards cannot be fetched", func(t *testing.T) {
-		base := &fakeRuntime{catalogOverride: func(args map[string]any) any {
-			for _, id := range detailIDsFromArgs(args) {
-				if id == "help:security" || id == "help:runtime" {
-					return map[string]any{"count": 0, "cards": []any{}}
-				}
-			}
-			return fakeCatalogResult(args)
-		}}
-		profile := profileWithRoleAndRoots("user")
-		runtime := newProtocolRuntime(base, "perform governed write", "", 40, profile, nil, CatalogSearchFeatures{})
-		if _, err := runtime.Seed(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-			t.Fatal(err)
-		}
-		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-			"query": `mutation { products(insert: {name: "x"}) { id } }`,
-		})
-		if err == nil || !strings.Contains(err.Error(), "security and runtime guidance") {
-			t.Fatalf("the refusal should throw with the prerequisite named: %v", err)
-		}
-		if runtime.state.securityRuntimeEvidenceSupplied {
-			t.Fatal("a failed supply must leave the one-shot attempt unspent")
+		if strings.Contains(err.Error(), "security and runtime guidance") {
+			t.Fatalf("the write was held for help cards: %v", err)
 		}
 	})
 
@@ -466,7 +428,7 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 		// The first refusal is the teaching moment; a model that re-sends the
 		// same blocked write gets the table card supplied instead of a spiral.
 		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
+		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
 		write := map[string]any{"query": `mutation { products(insert: {name: "x"}) { id } }`}
@@ -487,7 +449,7 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 
 	t.Run("repeat refusal for an unresolvable table still refuses", func(t *testing.T) {
 		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
+		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
 		write := map[string]any{"query": `mutation { ghosts(insert: {name: "x"}) { id } }`}
@@ -501,7 +463,7 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 
 	t.Run("mutation shape", func(t *testing.T) {
 		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
+		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
 		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
@@ -514,7 +476,7 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 
 	t.Run("workflow detail", func(t *testing.T) {
 		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
+		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
 		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
@@ -541,7 +503,7 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 
 	t.Run("watch mutation shape", func(t *testing.T) {
 		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
+		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
 		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
@@ -778,7 +740,6 @@ func TestInvalidWatchSubscriptionSchedulesExactCreationRepair(t *testing.T) {
 	runtime := newProtocolRuntime(base, "watch newly recorded payments", "", 40, profile, nil, CatalogSearchFeatures{})
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.catalogIDs["help:watches"] = true
 	runtime.state.catalogIDs["table:app:main.payments"] = true
 	for _, id := range []string{"help:watches", "table:app:main.payments"} {
@@ -1073,15 +1034,6 @@ func TestProtocolUnreturnedCatalogDetailIDsDoNotAuthorizeGuards(t *testing.T) {
 			assert: func(t *testing.T, state *discoveryState) {
 				if state.workflowsDetailed["daily_usage_rollup"] || state.hasWorkflowDetailEvidence() {
 					t.Fatal("unreturned workflow id authorized workflow execution")
-				}
-			},
-		},
-		{
-			name: "security runtime",
-			id:   "help:security",
-			assert: func(t *testing.T, state *discoveryState) {
-				if state.securityRuntimeEvidence {
-					t.Fatal("unreturned security id authorized write-capable GraphQL")
 				}
 			},
 		},

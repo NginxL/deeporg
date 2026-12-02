@@ -68,7 +68,6 @@ func TestExecutionRecoveryNamesRealColumnsOnUnknownColumn(t *testing.T) {
 		runtime := newProtocolRuntime(base, "Record payment DEEPORG-PAY-002.", "", 8, profile, nil, CatalogSearchFeatures{})
 		runtime.state.seedOK = true
 		runtime.state.modelDiscoveryAction = true
-		runtime.state.securityRuntimeEvidence = true
 		runtime.state.mutationEvidenceSupplied = true
 		runtime.state.tablesDetailed["payments"] = true
 		runtime.state.catalogDetails = []string{"table:app:main.payments"}
@@ -131,7 +130,6 @@ func TestExecutionRecoveryNamesMissingRequiredValue(t *testing.T) {
 		runtime := newProtocolRuntime(base, "Record payment DEEPORG-PAY-002.", "", 8, profile, nil, CatalogSearchFeatures{})
 		runtime.state.seedOK = true
 		runtime.state.modelDiscoveryAction = true
-		runtime.state.securityRuntimeEvidence = true
 		runtime.state.mutationEvidenceSupplied = true
 		runtime.state.tablesDetailed["payments"] = true
 		runtime.state.catalogDetails = []string{"table:app:main.payments"}

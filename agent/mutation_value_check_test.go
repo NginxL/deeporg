@@ -154,7 +154,6 @@ func TestObservedValueNoticeRefusesAnIdenticalRetry(t *testing.T) {
 	runtime, base := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
@@ -222,7 +221,6 @@ func TestObservedValueListOnlyMismatchStillLandsOnThirdAttempt(t *testing.T) {
 	runtime, base := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
@@ -330,7 +328,6 @@ func TestObservedValueNoticeNamesTheValues(t *testing.T) {
 	runtime, _ := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.securityRuntimeEvidence = true
 	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}

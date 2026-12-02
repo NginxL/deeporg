@@ -91,7 +91,6 @@ func fileReadRuntime(t *testing.T) (*protocolRuntime, *fileSourceRuntime) {
 	runtime.state.modelDiscoveryAction = true
 	runtime.state.tablesDetailed = map[string]bool{"sla_policies": true, "support_tickets": true}
 	runtime.state.catalogDetails = []string{"source:sla_policies", "table:app:main.support_tickets"}
-	runtime.state.securityRuntimeEvidence = true
 	return runtime, base
 }
 

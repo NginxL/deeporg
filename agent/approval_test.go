@@ -41,7 +41,6 @@ func writeReadyRuntime(base GraphRuntime, approvals bool) *protocolRuntime {
 	rt.writeApproval = approvals
 	rt.state.seedOK = true
 	rt.state.modelDiscoveryAction = true
-	rt.state.securityRuntimeEvidence = true
 	rt.state.mutationEvidenceSupplied = true
 	rt.state.tablesDetailed["support_tickets"] = true
 	rt.state.catalogIDs["table:app:main.support_tickets"] = true
