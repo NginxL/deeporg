@@ -157,3 +157,33 @@ func TestExecutionRecoveryNamesMissingRequiredValue(t *testing.T) {
 		}
 	}
 }
+
+// A read that names a column the table lacks is told the table's real
+// columns and nothing else. It used to be handed a rewrite to the nearest
+// name, to "execute exactly as given", which was never compiled: for
+// sum(expr: { mul: [quantity, products.price] }) it guessed product_id, the
+// rewrite failed too, and the agent resent it until the time limit.
+func TestExecutionRecoveryGivesAReadTheColumnsNotAGuess(t *testing.T) {
+	base := &paymentsColumnRuntime{errorMessage: `column: 'payments.amount' not found`}
+	runtime := newProtocolRuntime(base, "How much was paid?", "", 8, &CapabilityProfile{RoleClass: "user"}, nil, CatalogSearchFeatures{})
+	runtime.state.seedOK = true
+	runtime.state.modelDiscoveryAction = true
+	runtime.state.tablesDetailed["payments"] = true
+	runtime.state.catalogDetails = []string{"table:app:main.payments"}
+
+	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
+		"query": `query { payments { id amount } }`,
+	})
+	if err == nil {
+		t.Fatal("a dataless engine failure must throw")
+	}
+	text := err.Error()
+	if !strings.Contains(text, "id, invoice_id, amount_cents, reference, recorded_at") {
+		t.Fatalf("the table's real columns are missing: %v", text)
+	}
+	for _, guess := range []string{"exactly as given", "repaired_query", "amount_cents } }"} {
+		if strings.Contains(text, guess) {
+			t.Fatalf("a read was handed a guessed rewrite (%q): %v", guess, text)
+		}
+	}
+}

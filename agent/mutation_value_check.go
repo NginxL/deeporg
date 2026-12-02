@@ -674,26 +674,6 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 	}
 	repaired := ""
 	var next map[string]any
-	if !ContainsMutationOperation(query) {
-		// A read that named one wrong column gets the same treatment as a
-		// write: the corrected query, whole. Episode same-account-mrr asked
-		// accounts for mrr, was told the real columns include mrr_cents, and
-		// resent mrr four times into the duplicate guard.
-		if candidate, ok := nearestColumn(column, columns, map[string]bool{}); ok {
-			fixed := renameGraphQLIdentifiers(query, map[string]string{strings.ToLower(column): candidate})
-			if fixed != query {
-				repaired = fixed
-				note = fmt.Sprintf(" This table spells that field %s. The corrected query is in details.repaired_query — execute it exactly as given.", candidate)
-				details["repaired_query"] = repaired
-				details["renamed_columns"] = []string{column + " -> " + candidate}
-				next = map[string]any{
-					"recommended_tool": "execute_graphql",
-					"args":             map[string]any{"query": repaired},
-					"reason":           "Execute details.repaired_query exactly as given; it is this same query expressed with the column names this table actually has.",
-				}
-			}
-		}
-	}
 	if isWatchDefinitionMutation(query) {
 		// A missing value names a real column; renaming it would be wrong.
 		if candidate, ok := nearestColumn(column, columns, map[string]bool{}); ok && !missing {

@@ -573,9 +573,8 @@ func (co *Compiler) Compile(
 		err = qualifiedGraphQLRootError(query, err)
 		return
 	}
-	// The permissive lexer in older parser builds can recover from a dotted
-	// root by discarding the leading identifiers. Reject it explicitly rather
-	// than compiling a misleading partial root.
+	// A dotted root (public.users) parses as one name; say what to write
+	// instead of reporting an unknown table.
 	if qualifiedErr := qualifiedGraphQLRootError(query, nil); qualifiedErr != nil {
 		return nil, qualifiedErr
 	}

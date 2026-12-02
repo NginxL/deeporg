@@ -310,9 +310,10 @@ var languageFeatures = []Feature{
 		Kind:    "query_pattern",
 		Name:    "expression aggregate",
 		Scope:   "query",
-		Summary: "Use aggregate expr trees for arithmetic metrics such as revenue, margins, ratios, and weighted sums.",
+		Summary: "Use aggregate expr trees for arithmetic metrics such as revenue, margins, ratios, and weighted sums. A column of a related table is its table and column joined by a dot, such as products.price.",
 		Examples: []string{
 			`{ order_items { revenue: sum(expr: { mul: [unit_price, quantity] }) } }`,
+			`{ order_items { revenue: sum(expr: { mul: [quantity, products.price] }) } }`,
 		},
 	},
 	{

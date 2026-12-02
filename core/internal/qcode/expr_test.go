@@ -109,10 +109,17 @@ func TestExprTerseLeaves(t *testing.T) {
 	}
 }
 
-// TestExprTerseDotNotation verifies the bare quoted-string form with a
-// dot routes to relationship-qualified column resolution, same path as
-// the explicit { col: "rel.col" } wrapper.
+// TestExprTerseDotNotation verifies the bare form with a dot, quoted or
+// not, routes to relationship-qualified column resolution, same path as
+// the explicit { col: "rel.col" } wrapper. Unquoted products.price used to
+// lex as two names, products and .price, and fail as an unknown column.
 func TestExprTerseDotNotation(t *testing.T) {
+	for _, operand := range []string{`"products.price"`, `products.price`} {
+		t.Run(operand, func(t *testing.T) { testExprTerseDotNotation(t, operand) })
+	}
+}
+
+func testExprTerseDotNotation(t *testing.T, operand string) {
 	qc, _ := qcode.NewCompiler(dbs, qcode.Config{})
 	if err := qc.AddRole("user", "public", "purchases", qcode.TRConfig{
 		Query: qcode.QueryConfig{Columns: []string{"id", "quantity", "product_id"}},
@@ -128,7 +135,7 @@ func TestExprTerseDotNotation(t *testing.T) {
 	q, err := qc.Compile([]byte(`
 		query { purchases(distinct: [id]) {
 			id
-			revenue: sum(expr: { mul: [quantity, "products.price"] })
+			revenue: sum(expr: { mul: [quantity, `+operand+`] })
 		} }`), nil, "user", "")
 	if err != nil {
 		t.Fatalf("terse dot-notation compile failed: %v", err)

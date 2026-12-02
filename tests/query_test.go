@@ -2628,6 +2628,35 @@ func Example_queryWithExprBare() {
 	// Output: {"products":[{"ratio":2}]}
 }
 
+// Example_queryWithExprRelatedColumn verifies a related table's column in an
+// expression reads the same written plainly (products.price) as quoted. The
+// plain form used to lex as two names, products and .price, and fail as an
+// unknown column.
+func Example_queryWithExprRelatedColumn() {
+	if dbType != "postgres" && dbType != "mysql" && dbType != "mariadb" && dbType != "sqlite" {
+		fmt.Println(`same total: true`)
+		return
+	}
+	conf := newConfig(&core.Config{DBType: dbType, DisableAllowList: true})
+	gj, err := core.NewGraphJin(conf, db)
+	if err != nil {
+		panic(err)
+	}
+	defer gj.Close()
+
+	total := func(operand string) string {
+		gql := `query { purchases(where: { id: { lteq: 20 } }) { revenue: sum(expr: { mul: [quantity, ` + operand + `] }) } }`
+		res, err := gj.GraphQL(context.Background(), gql, nil, nil)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return string(res.Data)
+	}
+	plain, quoted := total(`products.price`), total(`"products.price"`)
+	fmt.Println("same total:", plain == quoted && !strings.HasPrefix(plain, "error"))
+	// Output: same total: true
+}
+
 // Example_queryWithExprRoleAllowlist verifies that an expression
 // referencing a column outside the role's allowlist is rejected — this
 // closes a pre-existing gap where function arguments bypassed the

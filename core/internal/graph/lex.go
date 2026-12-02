@@ -338,7 +338,12 @@ func lexRoot(l *lexer) StateFn {
 			l.emit(itemSpread)
 			return lexRoot
 		}
-		//fallthrough // '.' can start a number.
+		// A dot can be part of a spread ("..." builds up over three passes)
+		// or start a number (".5"). Anywhere else it used to be glued onto
+		// the next name, so "products .price" read as products and ".price".
+		if next := l.peek(); next != '.' && !('0' <= next && next <= '9') {
+			return l.errorf("unexpected '.': a related table's column is one name with no spaces, such as products.price")
+		}
 	case r == '+' || r == '-' || ('0' <= r && r <= '9'):
 		l.backup()
 		return lexNumber
@@ -351,11 +356,17 @@ func lexRoot(l *lexer) StateFn {
 	return lexRoot
 }
 
-// lexName scans a name.
+// lexName scans a name. A dot between two names joins them into one, so
+// products.price is a single name: the column price of the related table
+// products, as an expression reads it. Other places that take one name
+// reject the dotted one by name (a qualified root says to drop the schema).
 func lexName(l *lexer) StateFn {
 	for {
 		r := l.next()
 
+		if r == '.' && isNameStart(l.peek()) {
+			continue
+		}
 		if !isAlphaNumeric(r) {
 			l.backup()
 			val := l.current()
@@ -468,6 +479,11 @@ func isEndOfLine(r rune) bool {
 }
 
 // isAlphaNumeric reports whether r is an alphabetic, digit, or underscore.
+// isNameStart reports whether r can begin a name.
+func isNameStart(r rune) bool {
+	return r == '_' || unicode.IsLetter(r)
+}
+
 func isAlphaNumeric(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }

@@ -3,6 +3,7 @@ package graph
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +115,48 @@ func TestLexStringValueWithoutEscapesIsNotCopied(t *testing.T) {
 		if &it.val[0] != &query[int(it.pos)] {
 			t.Fatal("unescaped value was copied instead of aliasing the input")
 		}
+	}
+}
+
+// A dot between two names joins them into one name (a related table's
+// column, products.price); a dot anywhere else is an error, not glued onto
+// the next name. Spreads and numbers that start with a dot still lex.
+func TestLexDottedNames(t *testing.T) {
+	names := func(input string) ([]string, error) {
+		l, err := lex([]byte(input))
+		var out []string
+		for _, it := range l.items {
+			if it._type == itemName {
+				out = append(out, string(it.val))
+			}
+		}
+		return out, err
+	}
+
+	got, err := names(`[quantity, products.price, a.b.c]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"quantity", "products.price", "a.b.c"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("names = %q, want %q", got, want)
+	}
+
+	for _, input := range []string{`[products .price]`, `[products. price]`, `{ a(x: .x) }`, `[products.]`} {
+		if _, err := names(input); err == nil || !strings.Contains(err.Error(), "products.price") {
+			t.Errorf("%s: error = %v, want one that shows products.price", input, err)
+		}
+	}
+
+	l, err := lex([]byte(`{ ...Frag, n: [.5] }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spread, number bool
+	for _, it := range l.items {
+		spread = spread || it._type == itemSpread
+		number = number || (it._type == itemNumberVal && string(it.val) == ".5")
+	}
+	if !spread || !number {
+		t.Fatalf("spread=%v number=%v, want both", spread, number)
 	}
 }
