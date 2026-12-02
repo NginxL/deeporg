@@ -62,11 +62,10 @@ type discoveryState struct {
 	// pendingApproval is the write this run held for the user's approval.
 	pendingApproval *Approval
 	// lastColumns describes lastExecution's fields, for display hints.
-	lastColumns               []core.ResultColumn
-	lastMutationFailure       string
-	lastMutationRepairedQuery string
-	watchDefinitionMutated    bool
-	annotationMutated         bool
+	lastColumns            []core.ResultColumn
+	lastMutationFailure    string
+	watchDefinitionMutated bool
+	annotationMutated      bool
 	// Per-target mutation evidence, populated only by id-detail lookups and
 	// validations in THIS run (search hits never count).
 	detailKinds       map[string]bool
@@ -195,10 +194,6 @@ type discoveryState struct {
 	// remoteJoinParents maps a join-only remote table to the parent it is served
 	// under, learned from relationship cards whose source is remote_join.
 	remoteJoinParents map[string]string
-	// remoteJoinRepairOffered records which join-only roots already received the
-	// full repair explanation, so a looping model gets the corrected query
-	// without the paragraph a second time.
-	remoteJoinRepairOffered map[string]bool
 	// remoteJoinNoticed keeps the violation record to one per root; the
 	// interception itself repeats, because the intercepted call cannot succeed.
 	remoteJoinNoticed map[string]bool
@@ -1033,14 +1028,12 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 		// knowing the open one. The intercepted call could never succeed, so this
 		// repair replaces a doomed execution rather than costing one.
 		if root, parent, ok := r.state.topLevelRemoteJoinRoot(query); ok {
-			// Describing the shape was not enough: models rewrote the same
-			// closed route sixteen ways in one episode. Hand over the query
-			// instead, the way the value guard hands over a corrected write —
-			// with the model's own filter grafted in when every column it names
-			// belongs to the parent.
-			repaired, kind := r.remoteJoinRepairedQuery(ctx, query, root, parent)
-			details := map[string]any{"root": root, "parent": parent, "fault": "remote_join_root_top_level", "repaired_query": repaired}
-			err := fmt.Errorf("protocol violation: %s is an API join served only nested under %s, so a top-level %s query cannot return data. Re-author it as query { %s(where: {<filter on %s>}) { %s { <fields> } } } and execute that", root, parent, root, parent, parent, root)
+			// The shape is named; the model writes the query. A rewritten query
+			// to "execute exactly as given" used to ride along, with the model's
+			// filter grafted onto the parent or a guessed column; across 3,729
+			// benchmark episodes (2026-12-02) it never fired.
+			details := map[string]any{"root": root, "parent": parent, "fault": "remote_join_root_top_level"}
+			err := fmt.Errorf("this query did NOT execute: %s is an API join served only nested under %s, so a top-level %s query cannot return data. Re-author it as query { %s(where: {<filter on %s>}) { %s { <fields> } } } and execute that", root, parent, root, parent, parent, root)
 			if !r.state.remoteJoinNoticed[strings.ToLower(root)] {
 				if r.state.remoteJoinNoticed == nil {
 					r.state.remoteJoinNoticed = map[string]bool{}
@@ -1048,24 +1041,11 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 				r.state.remoteJoinNoticed[strings.ToLower(root)] = true
 				r.state.addViolation("remote_join_path_required", err.Error(), "execute_graphql", true, details)
 			}
-			// Never executed on the model's behalf: the route is the engine's
-			// to name, the query stays the model's to run. Thrown, with the corrected query inline: an offer riding a
-			// return value was measured taken 0 of 12 times — straight-line
-			// executor code cannot react to it. The exception text is the
-			// channel the next turn actually reads.
-			thrown := "this query did NOT execute: " + root + " is served only nested under " + parent + ". Execute this corrected query exactly as given: " + repaired
-			switch kind {
-			case remoteJoinFilterGrafted:
-			case remoteJoinFilterSalvaged:
-				thrown += " — its filter carries the value you filtered on, moved to the " + parent + " column that can hold it; change that value only if it is not the row you meant"
-			default:
-				thrown = "this query did NOT execute: " + root + " is served only nested under " + parent + ". Replace the <filter on " + parent + "> placeholder in this corrected query with a filter on the named " + parent + " columns, then execute it: " + repaired
-			}
-			r.state.remoteJoinRepairSeen(root)
+			// Thrown: straight-line executor code cannot react to a returned
+			// value, and the exception text is the channel the next turn reads.
 			action := r.state.startAction("model", "execute_graphql", args)
-			offerErr := fmt.Errorf("%s", thrown)
-			r.state.finishAction(action, "execute_graphql", args, nil, offerErr)
-			return nil, offerErr
+			r.state.finishAction(action, "execute_graphql", args, nil, err)
+			return nil, err
 		}
 	}
 	if ContainsMutationOperation(query) {
@@ -1088,29 +1068,26 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 		{
 			if mismatches := r.unobservedWrittenValues(ctx, query); len(mismatches) != 0 {
 				described := r.describeUnobservedValues(ctx, mismatches)
-				// A list did not move behaviour — ten of eleven episodes handed one
-				// resubmitted "closed" verbatim. Every repair that measurably changed
-				// what a model did named the exact answer, so when a clear nearest value
-				// exists the corrected write is supplied outright. Offered, never
-				// executed: mapping intent onto a vocabulary is the model's call.
+				// The write is refused with the values the column uses; the model
+				// maps its intent onto them. A substituted mutation to "execute
+				// exactly as given" used to ride along: across 3,729 benchmark
+				// episodes (2026-12-02) it never fired, and in the older run where
+				// it did, all ten episodes failed with the model resending its
+				// own value.
 				suggestions := r.suggestedWrittenValues(ctx, mismatches)
-				repaired, repairExists := "", false
-				if len(suggestions) == len(mismatches) {
-					repaired, repairExists = substituteWrittenValues(query, mismatches, suggestions)
-				}
 				refuse := r.state.refuseUnobservedWrite(mismatches)
-				if !refuse && repairExists {
+				if !refuse && len(suggestions) == len(mismatches) {
 					// dcea36f8 let the third identical attempt land so a caller
 					// could write a legitimately new value into an enum-like
 					// column. Measured across the Muse-Glimmer run, the only
 					// users of that override were 8 episodes writing "closed"
-					// into open|pending|resolved after ignoring the exact repair
-					// twice — invalid states landing in the database. When a
-					// clear-winner repair exists the refusal now stands past the
-					// strike cap; the let-through survives only for the
-					// list-only case, where the caller may genuinely know a
-					// value the sampler has not seen. Strikes still increment so
-					// the counters keep telling the story.
+					// into open|pending|resolved — invalid states landing in the
+					// database. When every value has a clear nearest observed
+					// one, the refusal stands past the strike cap; the
+					// let-through survives only where no observed value is
+					// close, and the caller may genuinely know a value the
+					// sampler has not seen. Strikes still increment so the
+					// counters keep telling the story.
 					r.state.recordUnobservedWriteStrikes(mismatches)
 					refuse = true
 				}
@@ -1119,17 +1096,13 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 					if len(suggestions) != 0 {
 						details["closest_values"] = suggestions
 					}
-					// Thrown, with the corrected mutation inline: executor code is
-					// straight-line JavaScript written before this result exists,
-					// so only an exception interrupts it, and the exception text
-					// is the one channel the next turn is guaranteed to read. Run
-					// 969337b6 measured the conditional framing losing to the
-					// factual one, so the schema's convention is stated as fact.
+					// Thrown: executor code is straight-line JavaScript written
+					// before this result exists, so only an exception interrupts
+					// it, and the exception text is the one channel the next turn
+					// is guaranteed to read. Run 969337b6 measured the conditional
+					// framing losing to the factual one, so the schema's
+					// convention is stated as fact.
 					err := fmt.Errorf("this write did NOT execute: %s. Choose the value from that list which matches the intent, re-author the write with it, and execute it once", described)
-					if repairExists {
-						details["repaired_query"] = repaired
-						err = fmt.Errorf("this write did NOT execute: %s. Execute this corrected mutation exactly as given: %s", described, repaired)
-					}
 					r.state.noteInterceptedWrite(query, "the write was refused for a value outside the column's observed set and was not successfully retried")
 					r.state.addViolation("observed_value_mismatch", err.Error(), "execute_graphql", true, details)
 					action := r.state.startAction("model", "execute_graphql", args)
@@ -1250,15 +1223,8 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 	}
 	queryKey := executionQueryKey(args)
 	if r.state.failedQueryKeys[queryKey] {
-		// Thrown: this exact call already failed and was NOT re-executed. When
-		// a corrected mutation is on file, the exception names it — the
-		// recorded loops resent the identical broken write up to eight times
-		// while the correction sat in a payload nothing read.
-		message := "this call did NOT execute: the identical query already failed in this run. Re-author it from live catalog/help evidence, then execute the distinct corrected form"
-		if r.state.lastMutationRepairedQuery != "" && !r.state.mutationSucceeded {
-			message = "this call did NOT execute: the identical query already failed in this run. Execute the corrected mutation exactly as given instead: " + r.state.lastMutationRepairedQuery
-		}
-		err := fmt.Errorf("%s", message)
+		// Thrown: this exact call already failed and was NOT re-executed.
+		err := fmt.Errorf("this call did NOT execute: the identical query already failed in this run. Re-author it from live catalog/help evidence, then execute the distinct corrected form")
 		action := r.state.startAction("model", "execute_graphql", args)
 		r.state.finishAction(action, "execute_graphql", args, nil, err)
 		return nil, err
@@ -1304,7 +1270,6 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 				r.state.mutationAttempted = true
 				r.state.mutationSucceeded = true
 				r.state.lastMutationFailure = ""
-				r.state.lastMutationRepairedQuery = ""
 			}
 		}
 		action := r.state.startAction("model", "execute_graphql", args)
@@ -1374,11 +1339,7 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 				out = attachWatchQueryRepair(out, ids, watchSubscriptionRoots(query, args), watchSubscriptionText(query, args))
 			} else {
 				out = attachExecutionRecovery(out, r.state, query)
-				var repairedMutation string
-				out, repairedMutation = r.attachUnknownColumnRecovery(ctx, out, query)
-				if repairedMutation != "" {
-					r.state.lastMutationRepairedQuery = repairedMutation
-				}
+				out = r.attachUnknownColumnRecovery(ctx, out, query)
 			}
 			// A write that reached the engine and failed left the database
 			// unchanged. The record matters at finalization: a run whose only
@@ -1403,7 +1364,6 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 		r.state.mutationAttempted = true
 		r.state.mutationSucceeded = true
 		r.state.lastMutationFailure = ""
-		r.state.lastMutationRepairedQuery = ""
 	}
 	if normalizedWatchQuery != "" && err == nil && !executionFailed(out) {
 		out = attachWatchNormalizationNotice(out, normalizedWatchQuery)
@@ -1417,7 +1377,7 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 	// keep the value; they are the terminal envelope the blocked final is
 	// built from.
 	if err == nil && executionFailed(out) && !executionPolicyFinal(out) && !executionHasUsableData(out) {
-		thrown := engineFailureError(out, r.state.lastMutationRepairedQuery, r.state.mutationSucceeded)
+		thrown := engineFailureError(out)
 		r.state.finishAction(action, "execute_graphql", args, nil, thrown)
 		r.state.rawGraphQL = append(r.state.rawGraphQL, map[string]any{
 			"operation":  graphQLOperationKind(query),
@@ -1430,13 +1390,9 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 	// Every SLA episode in run r4 guessed, got silence, and answered from the
 	// model's own knowledge; one scored a full pass on a fabricated figure.
 	if err == nil && !executionFailed(out) && !ContainsMutationOperation(query) {
-		if repaired, described, ok := r.fileKeyMissRepair(ctx, query, args, out); ok {
+		if described, ok := r.fileKeyMiss(ctx, query, args, out); ok {
 			details := map[string]any{"fault": "file_key_not_found"}
-			message := fmt.Sprintf("this read returned no object: %s. List the source's keys with %s(prefix: \"\", limit: 25) { key } before reading one, and select text or data with inline_data: true to get its contents", described, firstFileRootName(query, args))
-			if repaired != "" {
-				details["repaired_query"] = repaired
-				message = fmt.Sprintf("this read returned no object: %s. Execute this corrected read exactly as given: %s", described, repaired)
-			}
+			message := fmt.Sprintf("this read returned no object: %s. Read one of those keys, and select text or data with inline_data: true to get its contents", described)
 			thrown := fmt.Errorf("%s", message)
 			r.state.addViolation("file_key_not_found", thrown.Error(), "execute_graphql", true, details)
 			r.state.finishAction(action, "execute_graphql", args, nil, thrown)
@@ -1525,9 +1481,9 @@ func executionPolicyFinal(out any) bool {
 }
 
 // engineFailureError folds a dataless engine failure into one exception whose
-// text carries everything the old recovery payload did: the engine's message,
-// the attached repair instruction, and the corrected mutation when one exists.
-func engineFailureError(out any, repairedMutation string, mutationSucceeded bool) error {
+// text carries everything the old recovery payload did: the engine's message
+// and the attached repair instruction.
+func engineFailureError(out any) error {
 	message := "the engine returned errors"
 	if messages := executionErrorMessages(out); len(messages) != 0 {
 		message = messages[0]
@@ -1536,21 +1492,12 @@ func engineFailureError(out any, repairedMutation string, mutationSucceeded bool
 	instruction := strings.TrimSpace(stringFromMap(recovery, "instruction"))
 	// The generic schema-is-authoritative sentence is already appended into the
 	// engine message by attachExecutionRecovery; keep only what the instruction
-	// adds beyond it (rename notes, placeholder guidance, companion columns).
+	// adds beyond it (column lists, placeholder guidance, companion columns).
 	instruction = strings.TrimSpace(strings.TrimPrefix(instruction,
 		"The live schema is authoritative; do not report it as broken or propose schema changes—follow errors[].extensions.graphjin_repair and next to re-discover real fields and retry in this run."))
 	thrown := "this call did NOT return data: " + message
 	if instruction != "" {
 		thrown += " — " + instruction
-	}
-	// The corrected query rides the exception verbatim; a pointer at a payload
-	// field is useless to code that will never read the payload.
-	repaired := strings.TrimSpace(stringFromMap(mapValue(recovery["details"]), "repaired_query"))
-	if repaired == "" && !mutationSucceeded {
-		repaired = repairedMutation
-	}
-	if repaired != "" && !strings.Contains(thrown, repaired) {
-		thrown += " Execute this corrected form exactly as given: " + repaired
 	}
 	return fmt.Errorf("%s", thrown)
 }
@@ -2242,13 +2189,6 @@ func (s *discoveryState) completionContinuation() string {
 
 func (s *discoveryState) pendingRequiredFinalization() string {
 	if s.pendingFailedQueryKey != "" {
-		// When a corrected mutation was computed, name it: "execute one distinct
-		// repaired query" sent models back to the catalog while the exact string
-		// sat in the failed result. The generic sentence stays for every failure
-		// with no certain repair.
-		if s.lastMutationRepairedQuery != "" && !s.mutationSucceeded {
-			return "execution_repair_required: the write failed because it named columns this table does not have. The corrected mutation is in the failed result's recovery details.repaired_query — execute it exactly as given before finalizing; an identical retry of the broken write is rejected."
-		}
 		return "execution_repair_required: the first GraphQL execution failed. Read errors[].extensions.graphjin_repair and result.recovery, then execute one distinct repaired query before finalizing; an identical retry is rejected."
 	}
 	if message := s.pendingRecoverableExecution(); message != "" {
@@ -2843,19 +2783,14 @@ func (s *discoveryState) finalize(resp Response) Response {
 			// recorded payment..." over a write the engine rejected, which in
 			// production tells a user their payment is recorded when it is not.
 			// Every earlier layer already tried to convert this run: the failure
-			// carried the real column names, a corrected mutation when one was
-			// certain, and the finalize bounce demanded a retry. This gate is
+			// carried the real column names and the finalize bounce demanded a
+			// retry. This gate is
 			// what remains when none of it was taken.
 			message := "a database write this run attempted never succeeded, so the task's action did not happen"
 			if s.lastMutationFailure != "" {
 				message += ": " + s.lastMutationFailure
 			}
-			details := map[string]any{}
-			if s.lastMutationRepairedQuery != "" {
-				message += ". The corrected mutation was provided in the failed result's details.repaired_query and was not executed"
-				details["repaired_query"] = s.lastMutationRepairedQuery
-			}
-			s.addViolation("mutation_execution_failed", message, "", true, details)
+			s.addViolation("mutation_execution_failed", message, "", true, map[string]any{})
 			resp = blockResponse(resp)
 		default:
 			if tokens := s.ungroundedAnswerTokens(resp.Answer); len(tokens) != 0 {

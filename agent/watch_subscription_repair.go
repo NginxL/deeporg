@@ -12,12 +12,11 @@ import (
 //
 // The intent is never in doubt. The string was meant to hold that subscription, and
 // the engine can see exactly which quotes need escaping. So rather than describing
-// the fix, hand back the corrected mutation.
+// the fix, read the mutation the way it was meant.
 //
-// It is offered rather than executed. Rewriting a caller's mutation and running it
-// means executing something they did not write; a repaired copy they re-send keeps
-// the decision theirs, costs one step, and cannot execute a subscription nobody
-// authored.
+// It executes rather than being offered back: the repair is parse-verified and
+// re-escaping does not change what was written, so it is the one reading of the
+// caller's own mutation, not a guess at what they meant (see the call site).
 
 // repairWatchSubscriptionString returns the mutation with the inlined subscription
 // correctly escaped. It reports false when the intended boundary is not

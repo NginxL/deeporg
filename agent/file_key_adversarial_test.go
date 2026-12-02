@@ -53,7 +53,7 @@ func TestRealKeyFilteredToEmptyIsNotRepaired(t *testing.T) {
 }
 
 // A where-only key filter naming a key the source does NOT hold gets the same
-// correction as the argument form: half the recorded SLA queries wrote the
+// key list as the argument form: half the recorded SLA queries wrote the
 // filter this way, and the bridge answers both with the same silent empty
 // list.
 func TestWhereFilteredMissStillThrowsWithKeys(t *testing.T) {
@@ -67,14 +67,12 @@ func TestWhereFilteredMissStillThrowsWithKeys(t *testing.T) {
 	if !strings.Contains(err.Error(), "support-sla-policy.md") {
 		t.Fatalf("the exception must name the real key: %v", err)
 	}
-	repaired := correctedMutationFromError(t, err)
-	if !strings.Contains(repaired, `eq: "support-sla-policy.md"`) {
-		t.Fatalf("the repair substitutes the real key inside the where filter: %q", repaired)
+	if strings.Contains(err.Error(), "exactly as given") {
+		t.Fatalf("the exception must not hand back a rewritten read: %v", err)
 	}
-	if !strings.Contains(repaired, "inline_data: true") {
-		t.Fatalf("a selection asking for text still needs inline_data: %q", repaired)
-	}
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": repaired}); err != nil {
-		t.Fatalf("the where-form repair must execute as given: %v", err)
+	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
+		"query": `query { sla_policies(where: { key: { eq: "support-sla-policy.md" } }, inline_data: true) { key text } }`,
+	}); err != nil {
+		t.Fatalf("the where-form read with the real key must execute: %v", err)
 	}
 }

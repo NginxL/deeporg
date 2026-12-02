@@ -84,9 +84,8 @@ func TestExecutionRecoveryNamesRealColumnsOnUnknownColumn(t *testing.T) {
 				t.Fatalf("%q: the exception must name the real columns, missing %q: %v", errorMessage, want, err)
 			}
 		}
-		repaired := correctedMutationFromError(t, err)
-		if !strings.Contains(repaired, "recorded_at:") {
-			t.Fatalf("%q: the corrected write must use the real column: %q", errorMessage, repaired)
+		if strings.Contains(err.Error(), "exactly as given") {
+			t.Fatalf("%q: the exception must not hand back a guessed write: %v", errorMessage, err)
 		}
 		if columns, ok := runtime.state.tableColumnNames["payments"]; !ok || len(columns) != 5 {
 			t.Fatalf("%q: column names must be cached for the run: %v", errorMessage, runtime.state.tableColumnNames)

@@ -116,19 +116,6 @@ func TestCheckGraphQLParsesCatchesTheDroppedBraces(t *testing.T) {
 	}
 }
 
-// offeredQueryFromError extracts the HOLE-form offered query from a thrown
-// join refusal: the query follows the last "then execute it: " and runs to the
-// end of the message.
-func offeredQueryFromError(t *testing.T, err error) string {
-	t.Helper()
-	marker := "then execute it: "
-	index := strings.LastIndex(err.Error(), marker)
-	if index < 0 {
-		t.Fatalf("exception does not carry the offered query: %v", err)
-	}
-	return strings.TrimSpace(err.Error()[index+len(marker):])
-}
-
 func remoteJoinTestRuntime(t *testing.T) (*protocolRuntime, *remoteJoinRuntime) {
 	t.Helper()
 	base := &remoteJoinRuntime{}
@@ -152,7 +139,7 @@ func TestTopLevelRemoteJoinIsRedirected(t *testing.T) {
 	_, err := runtime.ExecuteGraphQL(context.Background(),
 		map[string]any{"query": `query { account_health(where: {account_id: {eq: 1}}) { health open_risk_count } }`})
 	if err == nil {
-		t.Fatal("the doomed top-level query must throw the offer")
+		t.Fatal("the doomed top-level query must throw")
 	}
 	if base.execCalls != 0 {
 		t.Fatalf("the doomed top-level query must not execute, calls=%d", base.execCalls)
@@ -161,6 +148,11 @@ func TestTopLevelRemoteJoinIsRedirected(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the exception must carry %q: %v", want, err)
 		}
+	}
+	// The route is named; the query is the model's to write. A rewrite with a
+	// grafted or guessed filter is never handed back.
+	if strings.Contains(err.Error(), "exactly as given") || strings.Contains(err.Error(), "account_id: {eq: 1}") {
+		t.Fatalf("the exception must not carry a rewritten query: %v", err)
 	}
 	found := false
 	for _, violation := range runtime.state.violations {
@@ -257,226 +249,5 @@ func TestRemoteJoinRegistersFromEdges(t *testing.T) {
 	// invoices is a real table, freely queryable at the top level.
 	if _, joined := runtime.state.remoteJoinParents["invoices"]; joined {
 		t.Fatal("an ordinary foreign-key edge must not mark its table join-only")
-	}
-}
-
-// seedRemoteJoinColumns pre-populates the column cache the repair reads, which
-// is what a live run fills from the catalog on its first lookup.
-func seedRemoteJoinColumns(runtime *protocolRuntime) {
-	runtime.state.tableColumnNames = map[string][]string{
-		"accounts":       {"id", "name", "plan", "status", "mrr_cents", "renewal_date"},
-		"account_health": {"account_id", "health", "executive_owner", "open_risk_count"},
-	}
-}
-
-// A filter whose every column is legal on the parent still is not run for the
-// model: the corrected nested query arrives in the exception, filter and all,
-// and nothing reaches the endpoint.
-func TestRemoteJoinRepairHandsBackACleanGraft(t *testing.T) {
-	runtime, base := remoteJoinTestRuntime(t)
-	seedRemoteJoinColumns(runtime)
-
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-		"query": `query { account_health(where: {name: {eq: "Meridian Robotics"}}) { health open_risk_count } }`,
-	})
-	if err == nil || !strings.Contains(err.Error(), "did NOT execute") {
-		t.Fatalf("the top-level join read must be handed back, not run: %v", err)
-	}
-	if base.execCalls != 0 {
-		t.Fatalf("nothing may reach the runtime on the model's behalf, calls=%d queries=%q", base.execCalls, base.queries)
-	}
-	_, offered, ok := strings.Cut(err.Error(), "exactly as given: ")
-	if !ok {
-		t.Fatalf("the exception must carry the corrected query: %v", err)
-	}
-	if err := checkGraphQLParses(offered); err != nil {
-		t.Fatalf("offered query does not parse: %v", err)
-	}
-	if !strings.Contains(offered, `accounts(where: {name: {eq: "Meridian Robotics"}}`) {
-		t.Fatalf("the model's own filter should ride the parent, braces and all: %q", offered)
-	}
-	if strings.Index(offered, "accounts(") > strings.Index(offered, "account_health {") {
-		t.Fatalf("account_health must be nested under accounts, not the other way around: %q", offered)
-	}
-}
-
-// A filter naming the child's own join column cannot be carried across to the
-// parent, and carries no value to salvage either. The shape still arrives, with
-// the columns that would work — offered, because the row is the model's choice.
-func TestRemoteJoinRepairReplacesAnUnusableFilterWithAHole(t *testing.T) {
-	runtime, base := remoteJoinTestRuntime(t)
-	seedRemoteJoinColumns(runtime)
-
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-		"query": `query { account_health(where: {account_id: {eq: 1}}) { health } }`,
-	})
-	if err == nil {
-		t.Fatal("the unusable filter must throw the holed offer")
-	}
-	if base.execCalls != 0 {
-		t.Fatalf("a repair the model still has to complete must not run, calls=%d", base.execCalls)
-	}
-	offered := offeredQueryFromError(t, err)
-	if strings.Contains(offered, "account_id: {eq: 1}") {
-		t.Fatalf("a child-column filter must not be grafted onto the parent: %q", offered)
-	}
-	if !strings.Contains(offered, "<filter on accounts") || !strings.Contains(offered, "name") {
-		t.Fatalf("the hole should name real parent columns: %q", offered)
-	}
-	// The instruction has to be the one the query can actually satisfy. Round 2
-	// said "execute exactly as given" AND "fill the placeholder" in the same
-	// breath, about a string that parses as neither.
-	if !strings.Contains(err.Error(), "Replace the <filter on accounts> placeholder") {
-		t.Fatalf("a holed repair must ask for the placeholder to be filled: %v", err)
-	}
-	if strings.Contains(err.Error(), "exactly as given") {
-		t.Fatalf("a holed repair must not also claim to be ready to run: %v", err)
-	}
-	// And once filled, it is a real query.
-	filled := remoteJoinFillHole(offered, `{name: {eq: "Meridian Robotics"}}`)
-	if err := checkGraphQLParses(filled); err != nil {
-		t.Fatalf("the filled repair should parse: %v", err)
-	}
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": filled}); err != nil {
-		t.Fatalf("the filled repair should execute: %v", err)
-	}
-	if runtime.state.hasBlockingViolation() {
-		t.Fatal("executing the filled repair should clear the block")
-	}
-}
-
-// remoteJoinFillHole substitutes a real filter for the placeholder, the way the
-// recovery instruction asks the model to.
-func remoteJoinFillHole(offered, filter string) string {
-	start := strings.Index(offered, "{<filter on")
-	if start < 0 {
-		return offered
-	}
-	end := strings.Index(offered[start:], ">}")
-	if end < 0 {
-		return offered
-	}
-	return offered[:start] + filter + offered[start+end+2:]
-}
-
-// Every cross-source miss on record put the account's name under a column
-// accounts does not have — client, account_name, executive_owner — so the one
-// literal in the filter is a value the model chose and the column is the only
-// thing it got wrong. Move the value; offer the result rather than running it.
-func TestRemoteJoinRepairSalvagesTheModelsOwnValue(t *testing.T) {
-	runtime, base := remoteJoinTestRuntime(t)
-	seedRemoteJoinColumns(runtime)
-
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-		"query": `query { account_health(where: {client: {eq: "Meridian Robotics"}}) { health } }`,
-	})
-	if err == nil {
-		t.Fatal("a guessed column must throw the salvaged offer")
-	}
-	if base.execCalls != 0 {
-		t.Fatalf("a guessed column must not execute on the model's behalf, calls=%d", base.execCalls)
-	}
-	offered := correctedMutationFromError(t, err)
-	if parseErr := checkGraphQLParses(offered); parseErr != nil {
-		t.Fatalf("the salvaged repair must be executable: %v", parseErr)
-	}
-	if !strings.Contains(offered, `accounts(where: {name: {eq: "Meridian Robotics"}}`) {
-		t.Fatalf("the salvage should move the literal to accounts.name: %q", offered)
-	}
-	// The value is the model's and the column is ours, so the exception says so
-	// rather than presenting the filter as settled.
-	if !strings.Contains(err.Error(), "moved to the accounts column") {
-		t.Fatalf("the salvage must disclose the inference: %v", err)
-	}
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": offered}); err != nil {
-		t.Fatalf("the salvaged repair should execute: %v", err)
-	}
-}
-
-// A model looping on the same closed route should not be re-taught the same
-// paragraph, but must still receive the corrected query every time.
-func TestRemoteJoinRepairStopsRepeatingItselfButKeepsOffering(t *testing.T) {
-	// The repeat re-throws the full offer each time — the thrown text is the
-	// one channel the next turn reads, so there is no terser second form; the
-	// non-repetition lives in the single violation record.
-	runtime, _ := remoteJoinTestRuntime(t)
-	seedRemoteJoinColumns(runtime)
-	// A hole-path filter, so the repair keeps being offered rather than run.
-	query := map[string]any{"query": `query { account_health(where: {account_id: {eq: 1}}) { health } }`}
-
-	_, firstErr := runtime.ExecuteGraphQL(context.Background(), cloneAnyMap(query))
-	if firstErr == nil {
-		t.Fatal("the first fire must throw the offer")
-	}
-	_, secondErr := runtime.ExecuteGraphQL(context.Background(), cloneAnyMap(query))
-	if secondErr == nil {
-		t.Fatal("the repeat must throw the offer again")
-	}
-	for _, err := range []error{firstErr, secondErr} {
-		if !strings.Contains(err.Error(), "placeholder") {
-			t.Fatalf("every fire must name the placeholder: %v", err)
-		}
-		if !strings.Contains(offeredQueryFromError(t, err), "accounts(where:") {
-			t.Fatalf("every fire must carry the corrected query: %v", err)
-		}
-	}
-	if !runtime.state.remoteJoinRepairOffered["account_health"] {
-		t.Fatal("the repeat state should mark the root as already taught")
-	}
-	// The violation record stays single — the interception repeats, the record
-	// does not.
-	fires := 0
-	for _, v := range runtime.state.violations {
-		if v.Code == "remote_join_path_required" {
-			fires++
-		}
-	}
-	if fires != 1 {
-		t.Fatalf("violation records = %d, want 1", fires)
-	}
-}
-
-// The graft decides whether the model's filter is trustworthy on the parent, and
-// therefore whether the repair may run itself.
-func TestRemoteJoinFilterGraftRules(t *testing.T) {
-	for name, tc := range map[string]struct {
-		query      string
-		wantKind   remoteJoinFilterKind
-		wantInside string
-	}{
-		"parent column grafts":       {query: `query { account_health(where: {name: {eq: "x"}}) { health } }`, wantKind: remoteJoinFilterGrafted, wantInside: `where: {name: {eq: "x"}}`},
-		"combinator of parent cols":  {query: `query { account_health(where: {and: [{plan: {eq: "pro"}}, {status: {eq: "active"}}]}) { health } }`, wantKind: remoteJoinFilterGrafted, wantInside: `where: {and: [{plan:`},
-		"child join column salvages": {query: `query { account_health(where: {account_id: {eq: "1"}}) { health } }`, wantKind: remoteJoinFilterSalvaged, wantInside: `where: {name: {eq: "1"}}`},
-		"invented column salvages":   {query: `query { account_health(where: {client: {eq: "Meridian"}}) { health } }`, wantKind: remoteJoinFilterSalvaged, wantInside: `where: {name: {eq: "Meridian"}}`},
-		"numeric child column holes": {query: `query { account_health(where: {account_id: {eq: 1}}) { health } }`, wantKind: remoteJoinFilterHole},
-		"two literals are ambiguous": {query: `query { account_health(where: {and: [{client: {eq: "a"}}, {owner: {eq: "b"}}]}) { health } }`, wantKind: remoteJoinFilterHole},
-		"variables rejected":         {query: `query($id:Int!){ account_health(where: {id: {eq: $id}}) { health } }`, wantKind: remoteJoinFilterHole},
-		"no filter at all":           {query: `query { account_health { health } }`, wantKind: remoteJoinFilterHole},
-	} {
-		t.Run(name, func(t *testing.T) {
-			runtime, _ := remoteJoinTestRuntime(t)
-			seedRemoteJoinColumns(runtime)
-			offered, kind := runtime.remoteJoinRepairedQuery(context.Background(), tc.query, "account_health", "accounts")
-			if kind != tc.wantKind {
-				t.Fatalf("kind = %v, want %v (offer %q)", kind, tc.wantKind, offered)
-			}
-			if tc.wantInside != "" && !strings.Contains(offered, tc.wantInside) {
-				t.Fatalf("offer should carry %q: %q", tc.wantInside, offered)
-			}
-			if kind == remoteJoinFilterHole && !strings.Contains(offered, "<filter on accounts") {
-				t.Fatalf("an unsalvageable filter should leave a hole: %q", offered)
-			}
-			// Anything not holed is claimed to be runnable, so it has to parse.
-			if kind != remoteJoinFilterHole {
-				if err := checkGraphQLParses(offered); err != nil {
-					t.Fatalf("a repair offered as runnable must parse: %v", err)
-				}
-			}
-			// The route is correct either way — that is the part that is never
-			// the model's to guess.
-			if !strings.Contains(offered, "accounts(where:") || !strings.Contains(offered, "account_health {") {
-				t.Fatalf("offer must always carry the nested route: %q", offered)
-			}
-		})
 	}
 }

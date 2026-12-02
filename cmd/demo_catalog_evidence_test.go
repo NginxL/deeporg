@@ -158,22 +158,17 @@ func TestDemoCatalogServesJoinAndValueEvidence(t *testing.T) {
 	}
 }
 
-// TestDemoRemoteJoinRepairReturnsLiveRows drives the join repair end to end
-// against real GraphJin, for zero provider tokens, because the unit tests around
-// it could not have caught what shipped.
+// TestDemoRemoteJoinRouteReturnsLiveRows drives the closed join route end to end
+// against real GraphJin, for zero provider tokens. The scripted model asks the
+// top-level question, reads the route the refusal names, writes the nested query
+// itself, and reports what came back; the assertion is on live rows, which only
+// exist if a real parser accepted the route the refusal described.
 //
-// The repair spent a whole benchmark round emitting `where: name: {eq: "..."}` —
-// the braces dropped, because the span helper it spliced returns an object's
-// interior — and told seven episodes to execute it exactly as given. Every unit
-// test passed: they asserted substrings, which the broken form also contains,
-// and the one named "...RepairedQueryExecutes" executed against a fake that
-// counted calls without reading them. Nothing in the package had ever handed the
-// string to something that parses.
-//
-// So this test does. The scripted model asks the closed question and reports
-// what came back; the assertion is on live rows, which only exist if a real
-// parser accepted the rewrite.
-func TestDemoRemoteJoinRepairReturnsLiveRows(t *testing.T) {
+// The refusal used to hand back a rewritten query to execute "exactly as
+// given". It spent a benchmark round emitting a form with dropped braces that no
+// unit test caught, and across 3,729 later episodes it never fired, so it was
+// removed (2026-12-02). The route is named; the query is the model's.
+func TestDemoRemoteJoinRouteReturnsLiveRows(t *testing.T) {
 	if testing.Short() {
 		t.Skip("embedded service integration")
 	}
@@ -190,15 +185,15 @@ func TestDemoRemoteJoinRepairReturnsLiveRows(t *testing.T) {
 	// run does. Then the closed route is asked for on purpose.
 	client := &evalScriptClient{code: `
 const card = await query_catalog({id:"table:app:main.account_health"});
-let handed = "";
+let refusal = "";
 try {
   await execute_graphql({query:'query { account_health(where: {name: {eq: "Meridian Robotics"}}) { health open_risk_count } }'});
 } catch (e) {
-  const text = String(e && e.message || e);
-  const at = text.indexOf("exactly as given: ");
-  if (at >= 0) handed = text.slice(at + "exactly as given: ".length);
+  refusal = String(e && e.message || e);
 }
-const probe = handed ? await execute_graphql({query: handed}) : null;
+const named = refusal.includes("nested under accounts") && refusal.includes("accounts(where:");
+const handed = refusal.includes("exactly as given");
+const probe = named ? await execute_graphql({query:'query { accounts(where: {name: {eq: "Meridian Robotics"}}) { name account_health { health open_risk_count } } }'}) : null;
 const rows = (probe && probe.data && probe.data.accounts) || [];
 const first = rows[0] || {};
 const nested = first.account_health || {};
@@ -207,7 +202,7 @@ const report = {
   name: first.name || "",
   health: nested.health || "",
   errors: (probe && probe.errors) ? probe.errors.length : 0,
-  recovery: handed ? "handed_back" : ""
+  recovery: named ? (handed ? "handed_back" : "route_named") : ""
 };
 await final({status:"answered", answer:"probe " + JSON.stringify(report), data:{probe:probe}, evidence:[card]});
 `}
@@ -259,19 +254,18 @@ await final({status:"answered", answer:"probe " + JSON.stringify(report), data:{
 	if err := json.Unmarshal([]byte(encoded), &report); err != nil {
 		t.Fatalf("probe report %q: %v", encoded, err)
 	}
+	// The refusal names the route and hands back no rewritten query.
+	if report.Recovery != "route_named" {
+		t.Fatalf("the top-level join read must name the nested route and no rewrite: %+v", report)
+	}
 	if report.Errors != 0 {
-		t.Fatalf("the rewritten query was rejected by GraphJin: %+v", report)
+		t.Fatalf("the nested route was rejected by GraphJin: %+v", report)
 	}
 	if report.Rows == 0 {
-		t.Fatalf("the rewrite returned no rows, so the repair does not work: %+v", report)
+		t.Fatalf("the nested route returned no rows: %+v", report)
 	}
 	if report.Name == "" || report.Health == "" {
-		t.Fatalf("the rewrite must return the parent row with the join nested inside it: %+v", report)
-	}
-	// The closed route is never run for the model: the corrected query comes
-	// back in the exception, and it is that query the probe ran.
-	if report.Recovery != "handed_back" {
-		t.Fatalf("the top-level join read must hand back the corrected query: %+v", report)
+		t.Fatalf("the nested route must return the parent row with the join nested inside it: %+v", report)
 	}
 }
 

@@ -95,13 +95,13 @@ func fileReadRuntime(t *testing.T) (*protocolRuntime, *fileSourceRuntime) {
 	return runtime, base
 }
 
-// TestGuessedFileKeyIsCorrected pins the defect behind the worst category in
+// TestGuessedFileKeyNamesTheRealKeys pins the defect behind the worst category in
 // run r4. Every SLA episode asked sla_policies for docs/support-sla.md — a path
 // that exists nowhere in the repo — and the bridge answered with an empty list
 // and no error, so the model could not tell "no such object" from "the object
 // is empty". None of the twelve ever executed the real key; one scored a full
 // pass on a figure it invented.
-func TestGuessedFileKeyIsCorrected(t *testing.T) {
+func TestGuessedFileKeyNamesTheRealKeys(t *testing.T) {
 	runtime, base := fileReadRuntime(t)
 	guessed := `query { support_tickets(where: { status: { eq: "open" } }) { count_id } sla_policies(key: "docs/support-sla.md") { key text } }`
 
@@ -112,22 +112,19 @@ func TestGuessedFileKeyIsCorrected(t *testing.T) {
 	if !strings.Contains(err.Error(), "support-sla-policy.md") {
 		t.Fatalf("the exception must name the key that exists: %v", err)
 	}
-	repaired := correctedMutationFromError(t, err)
-	if !strings.Contains(repaired, `key: "support-sla-policy.md"`) {
-		t.Fatalf("the corrected read must carry the real key: %q", repaired)
+	if !strings.Contains(err.Error(), "inline_data: true") {
+		t.Fatalf("the exception must say how to get the contents: %v", err)
 	}
-	if !strings.Contains(repaired, "inline_data: true") {
-		t.Fatalf("a selection asking for text needs inline_data to return it: %q", repaired)
-	}
-	if !strings.Contains(repaired, "support_tickets") {
-		t.Fatalf("the repair must keep the read's other roots: %q", repaired)
+	if strings.Contains(err.Error(), "exactly as given") {
+		t.Fatalf("the exception must not hand back a rewritten read: %v", err)
 	}
 
-	// Obeying the imperative verbatim must produce the policy text, and must
-	// clear the guard rather than leaving the run blocked at finalization.
+	// The model rewrites its own read with the key it was given, and the guard
+	// clears rather than leaving the run blocked at finalization.
+	repaired := `query { support_tickets(where: { status: { eq: "open" } }) { count_id } sla_policies(key: "support-sla-policy.md", inline_data: true) { key text } }`
 	out, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": repaired})
 	if err != nil {
-		t.Fatalf("executing the repair exactly as given: %v", err)
+		t.Fatalf("executing the read with the real key: %v", err)
 	}
 	if !strings.Contains(fmt.Sprint(out), "4 hours") {
 		t.Fatalf("the corrected read must return the file's contents: %v", out)

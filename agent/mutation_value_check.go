@@ -418,10 +418,12 @@ func (r *protocolRuntime) describeUnobservedValues(ctx context.Context, mismatch
 // those writes rose from 46 to 64. Every repair today that measurably changed what
 // a model did named the exact answer — the repaired watch mutation, the canonical
 // catalog id, the retained subject — and every one that named a list did not. So
-// when one existing value is clearly nearest to the rejected one, the repair now
-// says which, and carries the corrected write. It is offered, never executed: the
-// mapping from "close it off" to a vocabulary is a semantic call, and it stays the
-// model's.
+// when one existing value is clearly nearest to the rejected one, the refusal
+// says which. It also used to carry the corrected write to "execute exactly as
+// given"; in the one run where that fired, all ten episodes failed with the model
+// resending its own value, and across 3,729 later episodes it never fired. The
+// mapping from "close it off" to a vocabulary is a semantic call, and it stays
+// the model's.
 
 // closestObservedValue returns the observed value nearest to the rejected one, and
 // only when there is a clear winner: a tie or a weak best is no suggestion at all,
@@ -488,77 +490,6 @@ func valueBigrams(value string) map[string]bool {
 	return out
 }
 
-// writtenValueSpan is a string assignment plus the byte range of its literal in
-// the raw mutation, so the suggested value can replace exactly that literal.
-type writtenValueSpan struct {
-	columnAssignment
-	start, end int
-}
-
-func mutationWrittenValueSpans(query string) []writtenValueSpan {
-	if !ContainsMutationOperation(query) {
-		return nil
-	}
-	clean := graphQLStructure(query)
-	var out []writtenValueSpan
-	for _, root := range MutationRootFields(query) {
-		if strings.HasPrefix(strings.ToLower(root), "gj_") {
-			continue
-		}
-		for _, keyword := range []string{"update", "insert"} {
-			for _, span := range mutationInputBlocks(clean, root, keyword) {
-				for column, literal := range graphQLStringFieldSpans(query[span[0]:span[1]]) {
-					out = append(out, writtenValueSpan{
-						columnAssignment: columnAssignment{Table: root, Column: column, Value: literal.value},
-						start:            span[0] + literal.start,
-						end:              span[0] + literal.end,
-					})
-				}
-			}
-		}
-	}
-	return out
-}
-
-// substituteWrittenValues returns the mutation with every mismatched literal
-// replaced by its suggested value. All or nothing: a partly substituted mutation
-// would look corrected while still carrying a rejected value.
-func substituteWrittenValues(query string, mismatches []columnAssignment, suggestions map[string]string) (string, bool) {
-	spans := mutationWrittenValueSpans(query)
-	type edit struct {
-		start, end int
-		text       string
-	}
-	var edits []edit
-	for _, mismatch := range mismatches {
-		suggested, ok := suggestions[mismatch.Table+"."+strings.ToLower(mismatch.Column)]
-		if !ok {
-			return "", false
-		}
-		found := false
-		for _, span := range spans {
-			if span.Table == mismatch.Table && strings.EqualFold(span.Column, mismatch.Column) && span.Value == mismatch.Value {
-				edits = append(edits, edit{start: span.start, end: span.end, text: escapeGraphQLStringValue(suggested)})
-				found = true
-			}
-		}
-		if !found {
-			return "", false
-		}
-	}
-	sort.Slice(edits, func(i, j int) bool { return edits[i].start > edits[j].start })
-	out := query
-	for _, e := range edits {
-		out = out[:e.start] + e.text + out[e.end:]
-	}
-	return out, true
-}
-
-func escapeGraphQLStringValue(value string) string {
-	value = strings.ReplaceAll(value, `\`, `\\`)
-	return strings.ReplaceAll(value, `"`, `\"`)
-}
-
 // suggestedWrittenValues maps each mismatch to its closest observed value, keyed
 // table.column. Mismatches with no clear candidate are simply absent.
 func (r *protocolRuntime) suggestedWrittenValues(ctx context.Context, mismatches []columnAssignment) map[string]string {
@@ -609,14 +540,13 @@ var unknownColumnErrorPatterns = []columnErrorPattern{
 // card ids encode every column name — so this costs no extra catalog calls
 // beyond the one bounded list.
 //
-// For a failed mutation whose every unknown key resolves to exactly one real
-// column, the corrected write itself is computed and returned alongside —
-// benchmark evidence is unambiguous that the exact string is the only repair
-// weak models take. The second return is that corrected mutation, empty when
-// no certain repair exists.
-func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out any, query string) (any, string) {
+// It names the real columns and stops there. A guessed rename handed back as
+// a query to "execute exactly as given" turned a wrong guess into an
+// instruction, and across 3,729 benchmark episodes (2026-12-02) no rewrite of
+// this kind ever fired; the model picks the column from the list.
+func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out any, query string) any {
 	if r == nil || !executionFailed(out) {
-		return out, ""
+		return out
 	}
 	table, column, missing := "", "", false
 	for _, message := range executionErrorMessages(out) {
@@ -636,7 +566,7 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 		}
 	}
 	if column == "" {
-		return out, ""
+		return out
 	}
 	if table == "" {
 		for _, root := range append(MutationRootFields(query), QueryRootFields(query)...) {
@@ -650,7 +580,7 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 		}
 	}
 	if table == "" {
-		return out, ""
+		return out
 	}
 	columns := r.observedColumnNames(ctx, table)
 	if len(columns) == 0 && !missing && isWatchDefinitionMutation(query) {
@@ -664,7 +594,7 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 		}
 	}
 	if len(columns) == 0 {
-		return out, ""
+		return out
 	}
 	note := fmt.Sprintf(" The column %q does not exist on %s; its columns are: %s.", column, table, strings.Join(columns, ", "))
 	details := map[string]any{"unknown_column": column, "table_columns": map[string]any{table: columns}}
@@ -672,68 +602,27 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 		note = fmt.Sprintf(" The write gave %s.%s no value, and that column requires one; supply it, or check for a misspelled key the write dropped. Its columns are: %s.", table, column, strings.Join(columns, ", "))
 		details = map[string]any{"missing_required_column": column, "table_columns": map[string]any{table: columns}}
 	}
-	repaired := ""
-	var next map[string]any
-	if isWatchDefinitionMutation(query) {
-		// A missing value names a real column; renaming it would be wrong.
-		if candidate, ok := nearestColumn(column, columns, map[string]bool{}); ok && !missing {
-			if fixed, spliced := repairWatchSubscriptionColumn(query, column, candidate); spliced {
-				repaired = fixed
-				note = fmt.Sprintf(" The subscription's %s table spells that field %s. The corrected mutation is in details.repaired_query — execute it exactly as given.", table, candidate)
-				details["repaired_query"] = repaired
-				details["renamed_columns"] = []string{column + " -> " + candidate}
-				next = map[string]any{
-					"recommended_tool": "execute_graphql",
-					"args":             map[string]any{"query": repaired},
-					"reason":           "Execute details.repaired_query exactly as given; it is this same watch with its subscription expressed in the column names the table actually has.",
-				}
-			}
-		}
-	} else if ContainsMutationOperation(query) {
-		if fixed, renames, ok := repairUnknownMutationColumns(query, columns); ok {
-			repaired = fixed
-			renamed := make([]string, 0, len(renames))
-			for _, rename := range renames {
-				renamed = append(renamed, rename.From+" -> "+rename.To)
-			}
-			// Run 969337b6 measured the conditional framing ("if this matches
-			// your intent") losing to the factual one on the value repair, so
-			// the schema's vocabulary is stated as fact here too.
-			note = fmt.Sprintf(" This table spells those fields differently: %s. The corrected mutation is in details.repaired_query — execute it exactly as given.", strings.Join(renamed, ", "))
-			reason := "Execute details.repaired_query exactly as given; it is this same write expressed with the column names this table actually has."
-			details["repaired_query"] = repaired
-			details["renamed_columns"] = renamed
-			next = map[string]any{
-				"recommended_tool": "execute_graphql",
-				"args":             map[string]any{"query": repaired},
-				"reason":           reason,
-			}
-		}
-	}
 	amend := func(recovery map[string]any) {
 		if recovery == nil {
 			return
 		}
 		recovery["instruction"] = stringValue(recovery["instruction"]) + note
 		recovery["details"] = details
-		if next != nil {
-			recovery["next"] = next
-		}
 	}
 	guidance := strings.TrimSpace(note)
 	switch res := out.(type) {
 	case executeResult:
 		amend(mapValue(res.Recovery))
 		res.Guidance = guidance
-		return res, repaired
+		return res
 	case *executeResult:
 		amend(mapValue(res.Recovery))
 		res.Guidance = guidance
-		return res, repaired
+		return res
 	case map[string]any:
 		amend(mapValue(res["recovery"]))
 		res["guidance"] = guidance
-		return res, repaired
+		return res
 	default:
 		// Audited against the struct-drop that silenced the confirmation notice
 		// (attachNoticeToForeignResult): unreachable here. A foreign-struct
@@ -742,7 +631,7 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 		// bails above at the column parse — only the three shapes above arrive
 		// with a recovery to amend. A normalize-here fix would still be
 		// untestable dead code.
-		return out, repaired
+		return out
 	}
 }
 

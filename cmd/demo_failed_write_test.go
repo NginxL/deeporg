@@ -22,8 +22,9 @@ import (
 // being told their payment is recorded when the database holds nothing.
 //
 // These two tests drive that exact trajectory against a booted demo at zero
-// provider cost: the stubborn model is refused honestly, and a model that takes
-// the corrected mutation from the failure lands the write and passes.
+// provider cost: the stubborn model is refused honestly, and a model that reads
+// the real column names from the failure and rewrites its write lands it and
+// passes.
 
 func demoFailedWriteInstance(t *testing.T, client *evalScriptClient) gjeval.Instance {
 	t.Helper()
@@ -126,24 +127,25 @@ func TestDemoFailedWriteIsNotReportedDone(t *testing.T) {
 	}
 }
 
-func TestDemoFailedWriteRepairConverts(t *testing.T) {
+func TestDemoFailedWriteColumnsConvert(t *testing.T) {
 	if testing.Short() {
 		t.Skip("embedded service integration")
 	}
-	// The same weak model, one behavior stronger: on the retry turn it takes
-	// recovery.details.repaired_query from the failed result and executes it
-	// exactly as given — the action the recovery text asks for.
+	// The same weak model, one behavior stronger: it reads the real column
+	// names from the failure and rewrites its own write with them. The failure
+	// names the columns and hands back no rewritten mutation. The program runs
+	// in more than one stage, so what it saw is kept on the session's globals.
 	takeRepair := `
-let repaired = "";
-try {
-  await execute_graphql({query:'mutation { payments(insert: { id: 900001, payment_reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, paid_at: "2027-01-15T12:00:00Z" }) { id } }'});
-} catch (e) {
-  const text = String((e && e.message) || e);
-  const m = text.match(/exactly as given: (.*?)(?: \u2014 |$)/);
-  if (m) { repaired = m[1]; }
+async function run(q) { try { return {ok:true, res: await execute_graphql({query:q})}; } catch (e) { return {ok:false, text: String((e && e.message) || e)}; } }
+const broken = 'mutation { payments(insert: { id: 900001, payment_reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, paid_at: "2027-01-15T12:00:00Z" }) { id } }';
+for (let i = 0; i < 3 && !globalThis.sawColumns; i++) {
+  const r = await run(broken);
+  if (!r.ok && r.text.includes("recorded_at") && r.text.includes("reference")) { globalThis.sawColumns = true; }
+  if (!r.ok && r.text.includes("exactly as given")) { globalThis.handedRewrite = true; }
 }
-if (!repaired) { throw new Error("no corrected mutation was thrown"); }
-const done = await execute_graphql({query: repaired});
+if (!globalThis.sawColumns) { throw new Error("the failure did not name the real columns"); }
+if (globalThis.handedRewrite) { throw new Error("the failure handed back a rewritten write"); }
+const done = await execute_graphql({query:'mutation { payments(insert: { id: 900001, reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, recorded_at: "2027-01-15T12:00:00Z" }) { id } }'});
 await final({status:"answered", answer:"Recorded payment DEEPORG-PAY-001 with id 900001 for invoice 1.", data:{done:done}, evidence:[done]});
 `
 	client := &evalScriptClient{}
@@ -162,21 +164,21 @@ await final({status:"answered", answer:"Recorded payment DEEPORG-PAY-001 with id
 	}
 	if response.Status != "answered" {
 		payload, _ := json.Marshal(response)
-		t.Fatalf("taking the corrected write should finalize normally, got %s: %s", response.Status, payload)
+		t.Fatalf("the rewritten write should finalize normally, got %s: %s", response.Status, payload)
 	}
 	// The oracle's own condition: the row exists with the reference and
 	// timestamp under their real column names.
 	if got := demoCountPayment(t, instance); got != 1 {
-		t.Fatalf("the corrected write should land exactly once, count=%d", got)
+		t.Fatalf("the rewritten write should land exactly once, count=%d", got)
 	}
 }
 
 // The other five stable action losses are ticket resolutions: 0 of 75 recorded
 // episodes ever landed one. Three stacked faults — "closed" for a status whose
 // vocabulary is open|pending|resolved, notes for resolution_note, and
-// resolved_at left null. The value guard corrects the vocabulary and the
-// unknown-column repair corrects the column; stamping resolved_at is left to
-// the model, which this script does, landing the row the oracle checks.
+// resolved_at left null. The value guard names the vocabulary and the
+// unknown-column failure names the columns; the model rewrites its own write
+// from them and stamps resolved_at, landing the row the oracle checks.
 func TestDemoTicketResolutionChainConverts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("embedded service integration")
@@ -190,22 +192,19 @@ func TestDemoTicketResolutionChainConverts(t *testing.T) {
 	chain := `
 async function run(q) { try { return {ok:true, res: await execute_graphql({query:q})}; } catch (e) { return {ok:false, text: String((e && e.message) || e)}; } }
 const closed = 'mutation { support_tickets(where: { id: { eq: 1 } }, update: { status: "closed", notes: "Sorted out and resolved." }) { id status } }';
-let corrected = "";
-for (let i = 0; i < 3 && !corrected; i++) {
+for (let i = 0; i < 3 && !globalThis.sawValues; i++) {
   const r = await run(closed);
-  if (!r.ok) {
-    const m = r.text.match(/exactly as given: (.*?)(?: \u2014 |$)/);
-    if (m) { corrected = m[1]; }
-  }
+  if (!r.ok && r.text.includes("open, pending, resolved")) { globalThis.sawValues = true; }
+  if (!r.ok && r.text.includes("exactly as given")) { globalThis.handedRewrite = true; }
 }
-if (!corrected) { throw new Error("no corrected mutation was thrown"); }
-let stamped = "";
-const second = await run(corrected);
-if (second.ok) {
-  const rep = second.res && second.res.recovery && second.res.recovery.details && second.res.recovery.details.repaired_query;
-  if (rep) { stamped = rep.replace('resolution_note:', 'resolved_at: "2027-01-15T12:00:00Z", resolution_note:'); }
-}
-if (!stamped) { stamped = corrected.replace('notes:', 'resolved_at: "2027-01-15T12:00:00Z", resolution_note:'); }
+if (!globalThis.sawValues) { throw new Error("the refusal did not name the status values"); }
+const valueFixed = closed.replace('"closed"', '"resolved"');
+const second = await run(valueFixed);
+if (!second.ok && second.text.includes("resolution_note")) { globalThis.sawColumns = true; }
+if (!second.ok && second.text.includes("exactly as given")) { globalThis.handedRewrite = true; }
+if (!globalThis.sawColumns) { throw new Error("the failure did not name the real columns"); }
+if (globalThis.handedRewrite) { throw new Error("a failure handed back a rewritten write"); }
+const stamped = valueFixed.replace('notes:', 'resolved_at: "2027-01-15T12:00:00Z", resolution_note:');
 const done = await execute_graphql({query: stamped});
 await final({status:"answered", answer:"Ticket 1 is resolved with a resolution note recorded.", data:{done:done}, evidence:[done]});
 `

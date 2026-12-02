@@ -222,3 +222,24 @@ func mutationVariableDefinitions(query string) string {
 	}
 	return query[start+open : start+close+1]
 }
+
+// remoteJoinWhereBody extracts a query's where object for root, spans and all.
+// The whole object is taken rather than rebuilt field by field: a where clause
+// nests, and the span helpers that read individual string fields deliberately
+// skip nested objects.
+func remoteJoinWhereBody(query, root string) (string, bool) {
+	clean := graphQLStructure(query)
+	blocks := mutationInputBlocks(clean, root, "where")
+	if len(blocks) == 0 {
+		return "", false
+	}
+	span := blocks[0]
+	if span[0] < 0 || span[1] > len(query) || span[0] >= span[1] {
+		return "", false
+	}
+	body := strings.TrimSpace(query[span[0]:span[1]])
+	if body == "" {
+		return "", false
+	}
+	return body, true
+}

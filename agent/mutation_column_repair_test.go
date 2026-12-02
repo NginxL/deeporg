@@ -14,98 +14,6 @@ import (
 // These tests pin the two answers: the corrected mutation is computed and
 // handed over, and a run whose writes all failed cannot report the work done.
 
-func TestRepairUnknownMutationColumns(t *testing.T) {
-	payments := []string{"id", "invoice_id", "amount_cents", "reference", "recorded_at"}
-	tickets := []string{"id", "account_id", "user_id", "subject", "severity", "status", "resolution_note", "resolved_at", "opened_at", "sla_due_at"}
-	for name, tc := range map[string]struct {
-		query    string
-		columns  []string
-		want     string // "" means no repair
-		contains []string
-		absent   []string
-	}{
-		"the recorded payment episode": {
-			// Verbatim from episode action-record-payment-deeporg-pay-001 rep1.
-			query:    `mutation { payments(insert: { id: 900001, payment_reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, paid_at: "2027-01-15T12:00:00Z" }) { id payment_reference invoice_id amount_cents paid_at } }`,
-			columns:  payments,
-			contains: []string{`reference: "DEEPORG-PAY-001"`, `recorded_at: "2027-01-15T12:00:00Z"`},
-			absent:   []string{"payment_reference", "paid_at"},
-		},
-		"amount is a prefix of amount_cents": {
-			query:    `mutation { payments(insert: { id: 900003, reference: "DEEPORG-PAY-003", invoice_id: 3, amount: 550000, recorded_at: "2027-01-15T12:00:00Z" }) { id } }`,
-			columns:  payments,
-			contains: []string{"amount_cents: 550000"},
-			absent:   []string{"amount: 550000"},
-		},
-		"notes finds resolution_note": {
-			query:    `mutation { support_tickets(where: { id: { eq: 2 } }, update: { status: "resolved", notes: "Sorted out and resolved." }) { id status notes } }`,
-			columns:  tickets,
-			contains: []string{`resolution_note: "Sorted out and resolved."`, "status resolution_note"},
-			absent:   []string{"notes:"},
-		},
-		"plural resolution_notes folds to the singular": {
-			query:    `mutation { support_tickets(where: { id: { eq: 3 } }, update: { status: "resolved", resolution_notes: "Done." }) { id resolution_notes } }`,
-			columns:  tickets,
-			contains: []string{`resolution_note: "Done."`},
-		},
-		"a value never renames even when it matches": {
-			query:    `mutation { payments(insert: { id: 1, reference: "paid_at", amount: 5 }) { id } }`,
-			columns:  payments,
-			contains: []string{`reference: "paid_at"`, "amount_cents: 5"},
-		},
-		"no candidate refuses the whole repair": {
-			// name has no lexical relation to reference; a partial repair
-			// labelled exact is the round-2 mistake.
-			query:   `mutation { payments(insert: { id: 1, name: "DEEPORG-PAY-001", amount: 5 }) { id } }`,
-			columns: payments,
-			want:    "",
-		},
-		"two plausible answers refuse": {
-			query:   `mutation { orders(insert: { note: "x" }) { id } }`,
-			columns: []string{"id", "internal_note", "customer_note"},
-			want:    "",
-		},
-		"nested related-row writes are left alone": {
-			query:   `mutation { payments(insert: { id: 1, paid_at: "t", invoice: { id: 2 } }) { id } }`,
-			columns: payments,
-			want:    "",
-		},
-		"a mutation with no unknown keys needs nothing": {
-			query:   `mutation { payments(insert: { id: 1, reference: "r", recorded_at: "t" }) { id } }`,
-			columns: payments,
-			want:    "",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			repaired, renames, ok := repairUnknownMutationColumns(tc.query, tc.columns)
-			if tc.want == "" && len(tc.contains) == 0 {
-				if ok {
-					t.Fatalf("expected no repair, got %q (%v)", repaired, renames)
-				}
-				return
-			}
-			if !ok {
-				t.Fatalf("expected a repair for %q", tc.query)
-			}
-			// The offered string is labelled "execute exactly as given", so it
-			// has to survive the same parse-level check the join repair pins.
-			if err := checkGraphQLParses(repaired); err != nil {
-				t.Fatalf("repaired mutation does not parse: %v", err)
-			}
-			for _, want := range tc.contains {
-				if !strings.Contains(repaired, want) {
-					t.Fatalf("repaired mutation missing %q: %q", want, repaired)
-				}
-			}
-			for _, gone := range tc.absent {
-				if strings.Contains(repaired, gone) {
-					t.Fatalf("repaired mutation still carries %q: %q", gone, repaired)
-				}
-			}
-		})
-	}
-}
-
 // strictWriteRuntime fails like the real engine: a mutation naming an unknown
 // column is rejected with the engine's own message, and only a fully-correct
 // write lands. The recording fake this file used to rely on is how a broken
@@ -257,28 +165,30 @@ func strictWriteTestRuntime(t *testing.T) (*protocolRuntime, *strictWriteRuntime
 
 const brokenPaymentInsert = `mutation { payments(insert: { id: 900001, payment_reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, paid_at: "2027-01-15T12:00:00Z" }) { id payment_reference } }`
 
-func TestFailedMutationCarriesTheCorrectedWrite(t *testing.T) {
+func TestFailedMutationNamesTheRealColumns(t *testing.T) {
 	runtime, base := strictWriteTestRuntime(t)
 
 	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": brokenPaymentInsert})
 	if err == nil {
 		t.Fatal("a dataless engine failure must throw")
 	}
-	repaired := correctedMutationFromError(t, err)
-	if repaired != runtime.state.lastMutationRepairedQuery {
-		t.Fatalf("the thrown correction %q must match the retained one %q", repaired, runtime.state.lastMutationRepairedQuery)
+	if !strings.Contains(err.Error(), "id, invoice_id, amount_cents, reference, recorded_at") {
+		t.Fatalf("the failure must name the table's real columns: %v", err)
 	}
-	if err := checkGraphQLParses(repaired); err != nil {
-		t.Fatalf("offered mutation does not parse: %v", err)
+	// The model writes the corrected mutation itself; no guessed rewrite is
+	// handed back as an instruction.
+	for _, banned := range []string{"exactly as given", "repaired_query", "payment_reference -> reference"} {
+		if strings.Contains(err.Error(), banned) {
+			t.Fatalf("the failure must not carry a guessed rewrite (%q): %v", banned, err)
+		}
 	}
-	// The offer is executable against the strict engine, exactly as given.
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": repaired}); err != nil {
-		t.Fatalf("the offered mutation should execute: %v", err)
+	fixed := strings.NewReplacer("payment_reference", "reference", "paid_at", "recorded_at").Replace(brokenPaymentInsert)
+	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": fixed}); err != nil {
+		t.Fatalf("the model's own corrected write should execute: %v", err)
 	}
 	if len(base.writes) != 1 || !strings.Contains(base.writes[0], `reference: "DEEPORG-PAY-001"`) {
 		t.Fatalf("the corrected write should land: %v", base.writes)
 	}
-	// The write accounting settles, so finalize accepts the success report.
 	resp := runtime.state.finalize(Response{Status: StatusAnswered, Answer: "Recorded payment DEEPORG-PAY-001."})
 	if resp.Status != StatusAnswered {
 		t.Fatalf("a landed write finalizes normally, got %s: %+v", resp.Status, resp.Errors)
@@ -306,9 +216,6 @@ func TestFailedWriteCannotBeReportedAsDone(t *testing.T) {
 			found = true
 			if !violation.Blocking {
 				t.Fatal("the false success report must block")
-			}
-			if repaired := stringFromMap(violation.Details, "repaired_query"); repaired == "" {
-				t.Fatal("the violation should carry the corrected write it was refusing over")
 			}
 		}
 	}
@@ -416,9 +323,8 @@ func TestFailedThenFixedWriteFinalizesNormally(t *testing.T) {
 	}
 }
 
-// The finalize bounce is what pushes a model to act on the offer before the
-// step budget dies; when the corrected write exists, the bounce names it.
-func TestPendingFinalizationNamesTheCorrectedWrite(t *testing.T) {
+// The finalize bounce keeps a failed write owed, and names no guessed write.
+func TestPendingFinalizationKeepsAFailedWriteOwed(t *testing.T) {
 	runtime, _ := strictWriteTestRuntime(t)
 	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": brokenPaymentInsert}); err == nil {
 		t.Fatal("the broken write must throw")
@@ -427,15 +333,15 @@ func TestPendingFinalizationNamesTheCorrectedWrite(t *testing.T) {
 	if !strings.HasPrefix(message, "execution_repair_required:") {
 		t.Fatalf("the failed write must keep bouncing finals: %q", message)
 	}
-	if !strings.Contains(message, "repaired_query") || !strings.Contains(message, "exactly as given") {
-		t.Fatalf("the bounce should point at the exact corrected write: %q", message)
+	if strings.Contains(message, "exactly as given") {
+		t.Fatalf("the bounce must not point at a guessed write: %q", message)
 	}
 }
 
 // The schema encodes the resolution idiom directly — status's observed value
 // "resolved" sits beside a resolved_at column — and 75 of 75 recorded ticket
-// episodes left that column null. The repairs now surface the fact; the value
-// stays the model's to author.
+// episodes left that column null. The refusals name the real values and
+// columns; the corrected write stays the model's to author.
 func TestTicketResolutionChainFinalizesAnswered(t *testing.T) {
 	base := &strictWriteRuntime{columns: map[string][]string{
 		"support_tickets": {"id", "status", "resolution_note", "resolved_at", "opened_at"},
@@ -458,21 +364,24 @@ func TestTicketResolutionChainFinalizesAnswered(t *testing.T) {
 	if err == nil {
 		t.Fatal("the out-of-vocabulary write must throw")
 	}
-	valueRepair := correctedMutationFromError(t, err)
-	if !strings.Contains(valueRepair, `status: "resolved"`) {
-		t.Fatalf("the exception should carry the corrected vocabulary: %q", valueRepair)
+	for _, want := range []string{"open, pending, resolved", "Choose the value from that list"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal should list the column's values (%q): %v", want, err)
+		}
 	}
-	_, err = runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": valueRepair})
+	if strings.Contains(err.Error(), "exactly as given") {
+		t.Fatalf("the refusal must not hand back a guessed write: %v", err)
+	}
+	// The model picks "resolved" from the list and keeps its wrong column.
+	valueFixed := strings.Replace(`mutation { support_tickets(where: { id: { eq: 1 } }, update: { status: "closed", notes: "Sorted." }) { id status } }`, `"closed"`, `"resolved"`, 1)
+	_, err = runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": valueFixed})
 	if err == nil {
 		t.Fatal("the wrong-column write must throw")
 	}
-	renamed := runtime.state.lastMutationRepairedQuery
-	if thrown := correctedMutationFromError(t, err); thrown != renamed {
-		t.Fatalf("the thrown correction %q must match the retained one %q", thrown, renamed)
+	if !strings.Contains(err.Error(), "resolution_note") {
+		t.Fatalf("the failure should name the real columns: %v", err)
 	}
-	if !strings.Contains(renamed, "resolution_note:") {
-		t.Fatalf("the rename repair should correct the column: %q", renamed)
-	}
+	renamed := strings.Replace(valueFixed, "notes:", "resolution_note:", 1)
 	stamped := strings.Replace(renamed, "resolution_note:", `resolved_at: "2027-01-15T12:00:00Z", resolution_note:`, 1)
 	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": stamped}); err != nil {
 		t.Fatal(err)
@@ -632,36 +541,13 @@ func TestHasuraSyntaxWritesAreGuardedLikeNativeOnes(t *testing.T) {
 	if err == nil {
 		t.Fatal("a Hasura-syntax write with an out-of-vocabulary value must be refused")
 	}
-	for _, want := range []string{"did NOT execute", "open, pending, resolved", "exactly as given"} {
+	for _, want := range []string{"did NOT execute", "open, pending, resolved"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal must carry %q: %v", want, err)
 		}
 	}
-	// And the corrected write it hands back keeps the caller's own dialect.
-	repaired := correctedMutationFromError(t, err)
-	if !strings.Contains(repaired, "_set:") || !strings.Contains(repaired, `status: "resolved"`) {
-		t.Fatalf("the corrected write should stay in the caller's dialect: %q", repaired)
-	}
-	// Offered as "execute exactly as given", so it has to survive the same
-	// parse-level check every other handed-over query does.
-	if err := checkGraphQLParses(repaired); err != nil {
-		t.Fatalf("the corrected Hasura write must parse: %v", err)
-	}
-}
-
-// The unknown-column repair reads the same input blocks.
-func TestHasuraSyntaxWriteGetsTheColumnRepair(t *testing.T) {
-	columns := []string{"id", "invoice_id", "amount_cents", "reference", "recorded_at"}
-	repaired, renames, ok := repairUnknownMutationColumns(
-		`mutation { insert_payments(objects: { id: 900001, payment_reference: "P-1", recorded_at: "t" }) { id } }`, columns)
-	if !ok {
-		t.Fatal("a Hasura-syntax insert must be repairable like a native one")
-	}
-	if !strings.Contains(repaired, `reference: "P-1"`) || strings.Contains(repaired, "payment_reference") {
-		t.Fatalf("the repair should correct the column inside objects: %q", repaired)
-	}
-	if len(renames) != 1 {
-		t.Fatalf("renames = %+v", renames)
+	if strings.Contains(err.Error(), "exactly as given") {
+		t.Fatalf("the refusal must not hand back a guessed write: %v", err)
 	}
 }
 
@@ -712,4 +598,39 @@ func ticketWriteRuntime(t *testing.T) (*protocolRuntime, *strictWriteRuntime) {
 		"support_tickets": {"status": {"open", "pending", "resolved"}},
 	}
 	return runtime, base
+}
+
+// graphQLTopLevelKeys (test helper for the strict engine fake) returns the depth-0 `name:` keys of an object body whose
+// strings have already been blanked, with byte spans relative to the body.
+func graphQLTopLevelKeys(body string) []struct {
+	name       string
+	start, end int
+} {
+	var out []struct {
+		name       string
+		start, end int
+	}
+	depth := 0
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case c == '{' || c == '[' || c == '(':
+			depth++
+		case c == '}' || c == ']' || c == ')':
+			depth--
+		case depth == 0 && isGraphQLNameContinue(c):
+			start := i
+			for i < len(body) && isGraphQLNameContinue(body[i]) {
+				i++
+			}
+			next := skipGraphQLSpace(body, i)
+			if next < len(body) && body[next] == ':' {
+				out = append(out, struct {
+					name       string
+					start, end int
+				}{name: body[start:i], start: start, end: i})
+			}
+			i--
+		}
+	}
+	return out
 }

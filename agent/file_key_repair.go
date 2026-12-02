@@ -11,24 +11,16 @@ import (
 // the vocabulary, not to enumerate the bucket.
 const maxListedFileKeys = 24
 
-// fileRootKeyRead is one root selection reading a file source by key: the
-// literal that was asked for, its span in the original query, and whether the
-// selection already asked for the object's bytes.
+// fileRootKeyRead is one root selection reading a file source by key, and the
+// literal key it asked for.
 type fileRootKeyRead struct {
-	root       string
-	key        string
-	keyStart   int
-	keyEnd     int
-	argOpen    int
-	argClose   int
-	inlineData bool
-	wantsBody  bool
+	root string
+	key  string
 }
 
 // fileRootKeyReads finds the root fields of a read that fetch one object by
 // key. Only depth-1 roots with a literal key argument qualify; a key supplied
-// through a variable is left alone, since the repair would have to rewrite the
-// variables rather than the query.
+// through a variable is left alone.
 func fileRootKeyReads(query string, args map[string]any) []fileRootKeyRead {
 	clean := graphQLStructure(query)
 	lower := strings.ToLower(clean)
@@ -57,30 +49,17 @@ func fileRootKeyReads(query string, args map[string]any) []fileRootKeyRead {
 			if close < 0 {
 				continue
 			}
-			read := fileRootKeyRead{root: root, argOpen: open, argClose: close}
+			read := fileRootKeyRead{root: root}
 			if span, ok := graphQLStringFieldSpans(query[open+1 : close])["key"]; ok {
 				read.key = span.value
-				read.keyStart, read.keyEnd = open+1+span.start, open+1+span.end
 			} else if span, ok := whereKeyEqualitySpan(query, clean, open+1, close); ok {
 				// The same miss arrives as a where filter — half the recorded
 				// SLA queries wrote where: { key: { eq: ... } } — and the
 				// bridge answers both forms with the same silent empty list.
 				read.key = span.value
-				read.keyStart, read.keyEnd = span.start, span.end
 			}
 			if strings.TrimSpace(read.key) == "" {
 				continue
-			}
-			for _, name := range topLevelGraphQLArgumentNames(clean[open+1 : close]) {
-				if strings.EqualFold(strings.TrimSpace(name), "inline_data") {
-					read.inlineData = true
-				}
-			}
-			// The selection body decides whether the repair needs inline_data:
-			// it is what turns a listing row into the object's contents.
-			if body := selectionBodyAfter(clean, close); body != "" {
-				fields := strings.ToLower(body)
-				read.wantsBody = strings.Contains(fields, "data") || strings.Contains(fields, "text")
 			}
 			out = append(out, read)
 			break
@@ -91,7 +70,7 @@ func fileRootKeyReads(query string, args map[string]any) []fileRootKeyRead {
 
 // whereKeyEqualitySpan finds the literal of a where: { key: { eq: "..." } }
 // filter directly under a root's arguments, returning its span in the original
-// query so a repair can substitute the real key in place. Only the direct form
+// query. Only the direct form
 // is recognized; a key buried under and/or composition stays untouched.
 func whereKeyEqualitySpan(query, clean string, start, end int) (stringLiteralSpan, bool) {
 	whereOpen, whereClose, ok := namedObjectSpan(clean, start, end, "where")
@@ -139,20 +118,6 @@ func namedObjectSpan(clean string, start, end int, name string) (int, int, bool)
 		return open, close, true
 	}
 	return 0, 0, false
-}
-
-// selectionBodyAfter returns the `{ ... }` selection that follows a root's
-// argument list, blanked of string contents by the caller's clean copy.
-func selectionBodyAfter(clean string, argClose int) string {
-	open := skipGraphQLSpace(clean, argClose+1)
-	if open >= len(clean) || clean[open] != '{' {
-		return ""
-	}
-	end := matchingGraphQLDelimiter(clean, open, '{', '}')
-	if end <= open {
-		return ""
-	}
-	return clean[open+1 : end]
 }
 
 // rootReturnedNothing reports whether a root came back with no rows. A file
@@ -210,8 +175,8 @@ func (r *protocolRuntime) fileSourceKeys(ctx context.Context, root string) []str
 	return keys
 }
 
-// fileKeyMissRepair turns a read that asked a file source for a key it does not
-// have into the corrected read.
+// fileKeyMiss reports a read that asked a file source for a key it does not
+// have, naming the keys the source holds.
 //
 // The bridge answers a missing key with an empty list and no error, which is
 // right for a row filter and wrong for an identity lookup: the caller cannot
@@ -220,13 +185,12 @@ func (r *protocolRuntime) fileSourceKeys(ctx context.Context, root string) []str
 // silence, and answered from the model's own knowledge instead. One of them
 // scored a full pass with a fabricated figure.
 //
-// The correction rides the same channel as the value repair, for the same
-// reason: executor code is straight-line JavaScript, so an exception is the one
-// thing guaranteed to be read, and it carries the key that exists rather than
-// only the news that this one does not. Nothing is discarded — the read
-// returned no usable rows for this root, and the repaired query keeps every
-// other root the original asked for.
-func (r *protocolRuntime) fileKeyMissRepair(ctx context.Context, query string, args map[string]any, out any) (string, string, bool) {
+// The caller throws it: executor code is straight-line JavaScript, so an
+// exception is the one thing guaranteed to be read. It names the keys that
+// exist and stops there. A rewritten read with the nearest key spliced in, to
+// "execute exactly as given", used to ride along; across 3,729 benchmark
+// episodes (2026-12-02) it never fired.
+func (r *protocolRuntime) fileKeyMiss(ctx context.Context, query string, args map[string]any, out any) (string, bool) {
 	for _, read := range fileRootKeyReads(query, args) {
 		if !rootReturnedNothing(out, read.root) {
 			continue
@@ -241,84 +205,13 @@ func (r *protocolRuntime) fileKeyMissRepair(ctx context.Context, query string, a
 		}
 		if known[read.key] {
 			// The key exists and the read still came back empty — a where
-			// clause or a paging offset excluded it. Not a vocabulary problem,
-			// and not this repair's business.
+			// clause or a paging offset excluded it. Not a vocabulary problem.
 			continue
 		}
-		repaired, described := "", ""
-		if candidate, ok := nearestFileKey(read.key, keys); ok {
-			repaired = repairFileKeyRead(query, read, candidate)
-			described = fmt.Sprintf("%s has no object with key %q; the key it does have closest to that is %q", read.root, read.key, candidate)
-		} else {
-			described = fmt.Sprintf("%s has no object with key %q; the keys it holds are: %s",
-				read.root, read.key, strings.Join(boundedKeyList(keys), ", "))
-		}
-		return repaired, described, true
-	}
-	return "", "", false
-}
-
-// repairFileKeyRead substitutes the real key and, when the selection asks for
-// the object's contents, the inline_data argument that returns them. The card
-// documents both together; a repair that fixed only the key would hand back a
-// listing row and no policy text.
-func repairFileKeyRead(query string, read fileRootKeyRead, key string) string {
-	if read.keyStart <= 0 || read.keyEnd > len(query) || read.keyStart >= read.keyEnd {
-		return ""
-	}
-	repaired := query[:read.keyStart] + key + query[read.keyEnd:]
-	shift := len(key) - (read.keyEnd - read.keyStart)
-	if read.wantsBody && !read.inlineData {
-		insert := read.argClose + shift
-		if insert > 0 && insert <= len(repaired) {
-			repaired = repaired[:insert] + ", inline_data: true" + repaired[insert:]
-		}
-	}
-	return repaired
-}
-
-// nearestFileKey picks the one key a miss most likely meant. Keys are paths, so
-// the basename carries the intent and the directory prefix is the usual
-// invention — docs/support-sla.md for support-sla-policy.md. A single candidate
-// wins outright; a tie names nothing and the caller lists instead.
-func nearestFileKey(want string, keys []string) (string, bool) {
-	want = strings.ToLower(strings.TrimSpace(want))
-	if want == "" {
-		return "", false
-	}
-	wantBase := want
-	if index := strings.LastIndex(wantBase, "/"); index >= 0 {
-		wantBase = wantBase[index+1:]
-	}
-	var matches []string
-	for _, key := range keys {
-		base := strings.ToLower(key)
-		if index := strings.LastIndex(base, "/"); index >= 0 {
-			base = base[index+1:]
-		}
-		if base == wantBase || strings.HasPrefix(base, wantBase) || strings.HasPrefix(wantBase, base) {
-			matches = append(matches, key)
-			continue
-		}
-		if stem := strings.TrimSuffix(wantBase, pathExtension(wantBase)); stem != "" {
-			if other := strings.TrimSuffix(base, pathExtension(base)); other != "" {
-				if strings.Contains(other, stem) || strings.Contains(stem, other) {
-					matches = append(matches, key)
-				}
-			}
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0], true
+		return fmt.Sprintf("%s has no object with key %q; the keys it holds are: %s",
+			read.root, read.key, strings.Join(boundedKeyList(keys), ", ")), true
 	}
 	return "", false
-}
-
-func pathExtension(name string) string {
-	if index := strings.LastIndex(name, "."); index > 0 {
-		return name[index:]
-	}
-	return ""
 }
 
 func boundedKeyList(keys []string) []string {
@@ -327,14 +220,4 @@ func boundedKeyList(keys []string) []string {
 	}
 	out := append([]string(nil), keys[:maxListedFileKeys]...)
 	return append(out, fmt.Sprintf("(%d more)", len(keys)-maxListedFileKeys))
-}
-
-// firstFileRootName names the root a miss was reported for, so the listing
-// instruction is written against the caller's own source rather than a
-// placeholder.
-func firstFileRootName(query string, args map[string]any) string {
-	for _, read := range fileRootKeyReads(query, args) {
-		return read.root
-	}
-	return "the source"
 }

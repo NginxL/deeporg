@@ -192,42 +192,26 @@ func TestObservedValueNoticeRefusesAnIdenticalRetry(t *testing.T) {
 		t.Fatalf("an identical retry must not reach the database, calls=%d", base.mutationCalls)
 	}
 
-	// With a clear-winner repair in hand the refusal stands past the strike
-	// cap, and the exception text itself carries the corrected mutation.
+	// With a clear nearest value the refusal stands past the strike cap; the
+	// exception names the values and hands back no rewritten mutation.
 	persisted := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed", resolution_note: "the customer insists on closed"}) { id status } }`}
 	_, err = runtime.ExecuteGraphQL(context.Background(), persisted)
 	if err == nil {
-		t.Fatal("third attempt with a repair in hand must keep refusing")
+		t.Fatal("third attempt with a clear nearest value must keep refusing")
 	}
 	if base.mutationCalls != 0 {
-		t.Fatalf("an out-of-vocabulary write with a known repair must never reach the database, calls=%d", base.mutationCalls)
+		t.Fatalf("an out-of-vocabulary write with a clear nearest value must never reach the database, calls=%d", base.mutationCalls)
 	}
-	repairedQuery := correctedMutationFromError(t, err)
-	if !strings.Contains(repairedQuery, `"resolved"`) {
-		t.Fatalf("the exception must carry the corrected query, got %q", repairedQuery)
+	if strings.Contains(err.Error(), "exactly as given") {
+		t.Fatalf("the refusal must not hand back a rewritten write: %v", err)
 	}
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": repairedQuery}); err != nil {
-		t.Fatalf("the repaired write should execute: %v", err)
+	// The model picks the value from the list itself.
+	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "resolved", resolution_note: "the customer insists on closed"}) { id status } }`}); err != nil {
+		t.Fatalf("the model's own corrected write should execute: %v", err)
 	}
 	if base.mutationCalls != 1 {
-		t.Fatalf("expected the repaired write to execute, calls=%d", base.mutationCalls)
+		t.Fatalf("expected the corrected write to execute, calls=%d", base.mutationCalls)
 	}
-}
-
-// correctedMutationFromError extracts the corrected mutation the exception
-// text carries, from "Execute this corrected mutation exactly as given: ..."
-// to the end of the mutation (the message may append a schema note after an
-// em dash separator).
-func correctedMutationFromError(t *testing.T, err error) string {
-	t.Helper()
-	_, after, found := strings.Cut(err.Error(), "exactly as given: ")
-	if !found {
-		t.Fatalf("exception does not carry the corrected mutation: %v", err)
-	}
-	if query, _, split := strings.Cut(after, " — "); split {
-		return strings.TrimSpace(query)
-	}
-	return strings.TrimSpace(after)
 }
 
 // When no clear-winner repair exists — the written value resembles nothing the
@@ -339,46 +323,10 @@ func TestClosestObservedValuePicksTheMeasuredCase(t *testing.T) {
 	}
 }
 
-// TestSubstituteWrittenValuesRewritesOnlyTheMismatch pins the surgical property:
-// the suggested value replaces exactly the rejected literal, and the rest of the
-// mutation — the note, the where clause — comes through byte for byte.
-func TestSubstituteWrittenValuesRewritesOnlyTheMismatch(t *testing.T) {
-	query := `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed", resolution_note: "closed it as asked"}) { id status } }`
-	mismatches := []columnAssignment{{Table: "support_tickets", Column: "status", Value: "closed"}}
-	repaired, ok := substituteWrittenValues(query, mismatches, map[string]string{"support_tickets.status": "resolved"})
-	if !ok {
-		t.Fatal("expected a substitution")
-	}
-	if !strings.Contains(repaired, `status: "resolved"`) {
-		t.Fatalf("status not rewritten: %s", repaired)
-	}
-	// The same word elsewhere is untouched: only the mismatched literal moves.
-	if !strings.Contains(repaired, `resolution_note: "closed it as asked"`) {
-		t.Fatalf("note must survive byte for byte: %s", repaired)
-	}
-	if !strings.Contains(repaired, `where: {id: {eq: 2}}`) {
-		t.Fatalf("where clause must survive: %s", repaired)
-	}
-
-	// All or nothing: a mismatch without a suggestion withholds the repair.
-	two := []columnAssignment{
-		{Table: "support_tickets", Column: "status", Value: "closed"},
-		{Table: "support_tickets", Column: "severity", Value: "sev1"},
-	}
-	if _, ok := substituteWrittenValues(query, two, map[string]string{"support_tickets.status": "resolved"}); ok {
-		t.Fatal("a partly suggested batch must not produce a repaired query")
-	}
-
-	// A suggested value with a quote must arrive escaped, not break the mutation.
-	quoted, ok := substituteWrittenValues(query, mismatches, map[string]string{"support_tickets.status": `won"t fix`})
-	if !ok || !strings.Contains(quoted, `status: "won\"t fix"`) {
-		t.Fatalf("escaping lost: %s ok=%v", quoted, ok)
-	}
-}
-
-// TestObservedValueNoticeCarriesTheCorrectedWrite is the end-to-end shape: the
-// first refusal names the nearest value and hands back the corrected mutation.
-func TestObservedValueNoticeCarriesTheCorrectedWrite(t *testing.T) {
+// TestObservedValueNoticeNamesTheValues is the end-to-end shape: the first
+// refusal names the column's values and the nearest one, and leaves the write
+// to the model.
+func TestObservedValueNoticeNamesTheValues(t *testing.T) {
 	runtime, _ := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
@@ -389,27 +337,26 @@ func TestObservedValueNoticeCarriesTheCorrectedWrite(t *testing.T) {
 	args := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed"}) { id status } }`}
 
 	// The refusal throws, and the exception text is the whole channel: it
-	// names the observed vocabulary and carries the corrected mutation inline.
+	// names the observed vocabulary.
 	_, err := runtime.ExecuteGraphQL(context.Background(), cloneAnyMap(args))
 	if err == nil {
 		t.Fatal("the out-of-vocabulary write must throw")
 	}
-	for _, want := range []string{"did NOT execute", "closest of these", "exactly as given"} {
+	for _, want := range []string{"did NOT execute", "closest of these", "open, pending, resolved", "Choose the value from that list"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("exception must carry %q: %v", want, err)
 		}
 	}
-	repairedText := correctedMutationFromError(t, err)
-	if !strings.Contains(repairedText, `status: "resolved"`) {
-		t.Fatalf("corrected mutation should carry the suggested value: %q", repairedText)
+	if strings.Contains(err.Error(), "exactly as given") {
+		t.Fatalf("exception must not hand back a rewritten write: %v", err)
 	}
 	// The violation record still carries the structured details for scoring.
 	found := false
 	for _, violation := range runtime.state.violations {
 		if violation.Code == "observed_value_mismatch" {
 			found = true
-			if stringFromMap(violation.Details, "repaired_query") == "" {
-				t.Fatalf("the violation should retain the repaired query: %+v", violation.Details)
+			if violation.Details["closest_values"] == nil {
+				t.Fatalf("the violation should retain the closest values: %+v", violation.Details)
 			}
 		}
 	}
