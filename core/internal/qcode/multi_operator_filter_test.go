@@ -59,7 +59,6 @@ func TestMultiOperatorFilterStillValidatesEveryPredicate(t *testing.T) {
 	for _, tc := range []struct{ query, errorText string }{
 		{`{ products(where: { price: { gte: 10, lte: 20 } }) { id } }`, "db column blocked"},
 		{`{ products(where: { id: { gte: 10, invented: 20 } }) { id } }`, "unknown operator: invented"},
-		{`{ products(where: { id: { gte: 10, neq: null } }) { id } }`, "not a valid null comparison"},
 		{`{ products(where: { id: { gte: 10, lte: { max: id } } }) { id } }`, "cannot be embedded"},
 	} {
 		if _, err := qc.Compile([]byte(tc.query), nil, "user", ""); err == nil || !strings.Contains(err.Error(), tc.errorText) {

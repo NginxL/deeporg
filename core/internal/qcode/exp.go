@@ -245,7 +245,7 @@ func (ast *aexpst) parseNode(av aexp, node *graph.Node, selID int32) (*Exp, erro
 			return ex, nil
 		}
 
-		if ex.Right.ValType, err = getExpType(vn); err != nil {
+		if ex.Right.ValType, err = operandType(ex, vn); err != nil {
 			return nil, err
 		}
 
@@ -269,7 +269,9 @@ func (ast *aexpst) parseNode(av aexp, node *graph.Node, selID int32) (*Exp, erro
 		if _, err := ast.processColumn(av, ex, node, selID); err != nil {
 			return nil, err
 		}
-		if ex.Left.Col.Array {
+		if isNullLiteral(node) {
+			ex.Op, ex.Right.Val, ex.Right.ValType = OpIsNull, "true", ValBool
+		} else if ex.Left.Col.Array {
 			ex.Op = OpHasInCommon
 			setListVal(ex, node)
 		} else {
@@ -360,8 +362,20 @@ func (ast *aexpst) processOpAndVal(av aexp, ex *Exp, node *graph.Node) (bool, er
 		return true, nil
 	}
 
-	if isNotEqualsOperator(name) && node.Type == graph.NodeLabel && strings.EqualFold(node.Val, "null") {
-		return false, errors.New("[Where] `neq: null` is not a valid null comparison; use `is_null: false`")
+	// eq: null and neq: null are how most people (and models) write a null
+	// check, and no SQL comparison with NULL is ever true, so they mean
+	// is_null: true and is_null: false. Rejecting neq: null used to cost a
+	// round trip: 35 of 3,729 benchmark episodes (2026-12-02) wrote it, and
+	// every one resubmitted the is_null form the error named.
+	if isNullLiteral(node) {
+		switch {
+		case isEqualsOperator(name):
+			ex.Op, ex.Right.Val = OpIsNull, "true"
+			return true, nil
+		case isNotEqualsOperator(name):
+			ex.Op, ex.Right.Val = OpIsNull, "false"
+			return true, nil
+		}
 	}
 	if aggregate, column, ok := aggregateFilterOperand(name, node); ok {
 		return false, fmt.Errorf("[Where] aggregate token `%s: %s` cannot be embedded in a `%s` filter; first query `%s_%s`, then filter `%s` with the returned literal", aggregate, column, name, aggregate, column, name)
@@ -479,6 +493,24 @@ func (ast *aexpst) processOpAndVal(av aexp, ex *Exp, node *graph.Node) (bool, er
 	}
 
 	return true, nil
+}
+
+func isEqualsOperator(name string) bool {
+	return name == "eq" || name == "equals"
+}
+
+// isNullLiteral reports a bare null operand. The parser reads null as a label.
+func isNullLiteral(node *graph.Node) bool {
+	return node.Type == graph.NodeLabel && strings.EqualFold(node.Val, "null")
+}
+
+// operandType is the value type of a filter operand. A null literal turned
+// into is_null carries the boolean is_null: true/false would have.
+func operandType(ex *Exp, node *graph.Node) (ValType, error) {
+	if ex.Op == OpIsNull && isNullLiteral(node) {
+		return ValBool, nil
+	}
+	return getExpType(node)
 }
 
 func isNotEqualsOperator(name string) bool {
@@ -974,7 +1006,7 @@ func (ast *aexpst) processJSONPath(av aexp, ex *Exp, node *graph.Node, selID int
 				return true, nil
 			}
 
-			if ex.Right.ValType, err = getExpType(nextNode); err != nil {
+			if ex.Right.ValType, err = operandType(ex, nextNode); err != nil {
 				return false, err
 			}
 			return true, nil

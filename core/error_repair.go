@@ -22,7 +22,6 @@ const (
 	repairKindColumnNotFound      = "column_not_found"
 	repairKindFieldNotOnTable     = "field_not_on_table"
 	repairKindAnalyticsDirective  = "analytics_directive"
-	repairKindNullComparison      = "null_comparison"
 	repairKindAggregateFilter     = "aggregate_filter_anchor"
 	repairKindQualifiedRoot       = "qualified_root"
 	repairKindWrongDialect        = "wrong_dialect"
@@ -49,11 +48,6 @@ func BuildGraphJinErrorRepair(query, errorMsg string) ErrorRepair {
 	errLower := strings.ToLower(errorMsg)
 
 	switch {
-	case strings.Contains(errorMsg, "`neq: null` is not a valid null comparison"):
-		res.Kind = repairKindNullComparison
-		res.Diagnosis = "Null checks use the dedicated is_null operator. Replace neq: null with is_null: false."
-		res.RepairedQuery = strings.Replace(query, "neq: null", "is_null: false", 1)
-		res.Next = []string{"validate_where_clause"}
 	case strings.Contains(errorMsg, "aggregate token") && strings.Contains(errorMsg, "cannot be embedded"):
 		res.Kind = repairKindAggregateFilter
 		res.Diagnosis = "An aggregate result cannot be embedded inside a where operand. Query the named aggregate first, then use its returned scalar as a literal in a second query."

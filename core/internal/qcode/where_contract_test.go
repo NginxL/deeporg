@@ -7,17 +7,32 @@ import (
 	"github.com/dosco/graphjin/core/v3/internal/qcode"
 )
 
-func TestWhereNotEqualNullNamesIsNullRepair(t *testing.T) {
+// A null literal under eq/neq, or as a bare column value, is a null check.
+// It compiles to the same expression is_null writes.
+func TestWhereNullLiteralIsANullCheck(t *testing.T) {
 	compiler, err := qcode.NewCompiler(dbs, qcode.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = compiler.Compile([]byte(`query { users(where: { email: { neq: null } }) { id } }`), nil, "user", "")
-	if err == nil {
-		t.Fatal("expected neq: null to fail")
-	}
-	if !strings.Contains(err.Error(), "use `is_null: false`") {
-		t.Fatalf("missing executable repair: %v", err)
+	for _, tc := range []struct {
+		where string
+		val   string
+	}{
+		{`{ email: { neq: null } }`, "false"},
+		{`{ email: { not_equals: null } }`, "false"},
+		{`{ email: { eq: null } }`, "true"},
+		{`{ email: { _eq: null } }`, "true"},
+		{`{ email: null }`, "true"},
+		{`{ email: { is_null: false } }`, "false"},
+	} {
+		qc, err := compiler.Compile([]byte(`query { users(where: `+tc.where+`) { id } }`), nil, "user", "")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.where, err)
+		}
+		ex := qc.Selects[0].Where.Exp
+		if ex == nil || ex.Op != qcode.OpIsNull || ex.Right.Val != tc.val || ex.Right.ValType != qcode.ValBool {
+			t.Fatalf("%s: want is_null %s, got %+v", tc.where, tc.val, ex)
+		}
 	}
 }
 

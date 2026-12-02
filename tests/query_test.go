@@ -2657,6 +2657,39 @@ func Example_queryWithExprRelatedColumn() {
 	// Output: same total: true
 }
 
+// Example_queryWithNullLiteralFilter verifies a null literal filters the way
+// is_null does: neq: null keeps rows with a value, eq: null and a bare
+// column: null keep the empty ones. neq: null used to be refused with an
+// error naming is_null: false.
+func Example_queryWithNullLiteralFilter() {
+	conf := newConfig(&core.Config{DBType: dbType, DisableAllowList: true})
+	gj, err := core.NewGraphJin(conf, db)
+	if err != nil {
+		panic(err)
+	}
+	defer gj.Close()
+
+	rows := func(filter string) string {
+		gql := `query { users(where: { and: [{ id: { lteq: 6 } }, ` + filter + `] }, order_by: { id: asc }) { id } }`
+		res, err := gj.GraphQL(context.Background(), gql, nil, nil)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return string(res.Data)
+	}
+	same := func(a, b string) bool { return a == b && !strings.HasPrefix(a, "error") }
+	set := rows(`{ phone: { is_null: false } }`)
+	unset := rows(`{ phone: { is_null: true } }`)
+	fmt.Println("neq null:", same(rows(`{ phone: { neq: null } }`), set))
+	// Seeded phones are all empty, so the is_null: true rows must be there.
+	fmt.Println("eq null:", same(rows(`{ phone: { eq: null } }`), unset) && strings.Contains(unset, `id`))
+	fmt.Println("bare null:", same(rows(`{ phone: null }`), unset))
+	// Output:
+	// neq null: true
+	// eq null: true
+	// bare null: true
+}
+
 // Example_queryWithExprRoleAllowlist verifies that an expression
 // referencing a column outside the role's allowlist is rejected — this
 // closes a pre-existing gap where function arguments bypassed the
