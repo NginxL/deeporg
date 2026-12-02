@@ -494,6 +494,15 @@ func TestRealAxCanRecoverAnOmittedPermittedGuide(t *testing.T) {
 	if len(client.calls) != 4 || !strings.Contains(dumpAXValue(client.calls[1].values), "Skill: code_read") {
 		t.Fatal("loaded guide absent from next executor prompt")
 	}
+	// The model found code_read in Ax's list of guides it can load; a guide
+	// already loaded in full is not listed again.
+	first := dumpAXValue(client.calls[0].values)
+	if !strings.Contains(first, "- `code_read` —") {
+		t.Fatal("the omitted guide is not listed as available")
+	}
+	if strings.Contains(first, "- `data_aggregation` —") {
+		t.Fatal("a loaded guide is listed again as available")
+	}
 }
 
 func TestCompletedSkillSelectionSurvivesCatalogTimeout(t *testing.T) {

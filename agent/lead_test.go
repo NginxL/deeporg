@@ -322,6 +322,7 @@ type fakeLeadStore struct {
 	mu         sync.Mutex
 	skills     []SkillDoc
 	memories   []MemoryDoc
+	byQuery    map[string][]MemoryDoc // when set, what each query recalls
 	queries    []string
 	remembered []string
 }
@@ -332,6 +333,9 @@ func (s *fakeLeadStore) RecallMemories(_ context.Context, query string, limit in
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries = append(s.queries, query)
+	if s.byQuery != nil {
+		return s.byQuery[query], nil
+	}
 	if len(s.memories) > limit {
 		return s.memories[:limit], nil
 	}
@@ -369,9 +373,10 @@ func TestLeadLoadsOnlyCatalogSkills(t *testing.T) {
 	if !strings.Contains(client.requests[0], "How we report churn") {
 		t.Fatal("the skill catalog never reached the lead")
 	}
-	// The catalog reaches the prompt once. Ax renders none of it today, so the
-	// saved_skills input carries it; when Ax starts listing it, this fails and
-	// the input goes.
+	// The catalog reaches the prompt once, in Ax's own list.
+	if !strings.Contains(client.requests[0], "Available Skills") {
+		t.Fatal("Ax did not list the skill catalog")
+	}
 	if n := strings.Count(client.requests[0], "How we report churn"); n != 1 {
 		t.Fatalf("the skill catalog is in the first prompt %d times, want once", n)
 	}
@@ -492,6 +497,30 @@ func TestLeadReplyStageSeesSavedMemories(t *testing.T) {
 	reply := client.requests[len(client.requests)-1]
 	if !strings.Contains(reply, "whole US dollars") {
 		t.Fatal("the reply stage never saw the saved memories")
+	}
+}
+
+// A memory the model recalls during the turn reaches the reply stage too, not
+// only the memories the turn started with.
+func TestLeadReplyStageSeesRecalledMemories(t *testing.T) {
+	store := &fakeLeadStore{byQuery: map[string][]MemoryDoc{
+		"currency": {{ID: "mem-eur", Content: "Report amounts in EUR."}},
+	}}
+	client := &scriptedLeadClient{responses: []ax.Value{
+		leadCode(`await recall(["currency"]); console.log("recalled")`),
+		leadCode(`final("nothing to ask")`),
+		leadReply(StatusAnswered, "Noted."),
+	}}
+	lead := newTestLead(t, Config{}, client, func(context.Context, DelegateRequest) (Response, error) { return Response{}, nil })
+	lead.Store = store
+	if _, err := lead.Run(context.Background(), Request{Instruction: "what is our MRR?"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(client.requests[0], "Report amounts in EUR.") {
+		t.Fatal("the memory was in the first prompt before anything recalled it")
+	}
+	if reply := client.requests[len(client.requests)-1]; !strings.Contains(reply, "Report amounts in EUR.") {
+		t.Fatal("the reply stage never saw the recalled memory")
 	}
 }
 
@@ -918,13 +947,18 @@ func TestLeadPlacesOnlyNamesItCanFind(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("placed = %v, want %v", got, want)
 	}
-	for _, declared := range []string{"instruction", "history", "saved_memories", "saved_skills", "attached", "current_date", "read_only", "permissions"} {
+	for _, declared := range []string{"instruction", "history", "attached", "current_date", "read_only", "permissions"} {
 		if !leadDeclaredInputs[declared] {
 			t.Errorf("%s is a declared lead input and is not treated as one", declared)
 		}
 	}
 	if leadDeclaredInputs["profile"] {
 		t.Error("profile is part of the instructions, not a lead input")
+	}
+	for _, axOwned := range []string{"saved_memories", "saved_skills"} {
+		if leadDeclaredInputs[axOwned] {
+			t.Errorf("%s is declared again; Ax lists skills and hands memories to every stage", axOwned)
+		}
 	}
 }
 

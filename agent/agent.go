@@ -807,10 +807,21 @@ func (a *Agent) Run(ctx context.Context, req Request) (resp Response, err error)
 		"max_actor_steps": maxSteps,
 	}
 	if prepared != nil {
-		options["skillsCatalog"] = skillCatalogValues(permittedSkills)
 		loadedGuides := map[string]bool{}
 		for _, skill := range skills {
 			loadedGuides[skill.id] = true
+		}
+		// Ax lists the catalog under "Available Skills" in every code stage,
+		// so it names only the guides this run has not loaded: a loaded guide
+		// is already in the prompt in full.
+		var unloaded []skillDefinition
+		for _, skill := range permittedSkills {
+			if !loadedGuides[skill.id] {
+				unloaded = append(unloaded, skill)
+			}
+		}
+		if len(unloaded) != 0 {
+			options["skillsCatalog"] = skillCatalogValues(unloaded)
 		}
 		options["onSkillsSearch"] = ax.AxSkillsSearchFn(func(ids []ax.Value) []ax.Value {
 			values := authorizedSkillValues(permittedSkills, ids)

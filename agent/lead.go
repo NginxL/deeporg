@@ -271,8 +271,6 @@ const (
 
 const leadSignatureFields = `instruction:string "The user's message.",
 history?:json "Prior turns of this conversation [{role, content, status?}], most recent last. In code: inputs.history.",
-saved_memories?:json "The user's saved preferences and facts [{id, content}]. Follow them in the reply for format, units and conventions; they are not data.",
-saved_skills?:json "The user's saved skills [{name, description}]. When one matches the request, load it with discover({ skills: [name] }) and follow it.",
 attached?:json "Data attached to this turn, such as the watch event that started it. In code: inputs.attached, so a key shown under it is inputs.attached.<key>.",
 current_date:string "Today's UTC date, YYYY-MM-DD.",
 read_only?:boolean "True when this turn may not change anything.",
@@ -470,15 +468,13 @@ func (l *Lead) Run(ctx context.Context, req Request) (Response, error) {
 	memories := run.memorySource(ctx, req)
 	if memories.enabled() {
 		options["onMemoriesSearch"] = ax.AxMemoriesSearchFn(memories.search)
+		// The reply stage follows the user's preferences (units, currency), so
+		// it gets the turn's memories too, recalled ones included.
+		options["responderMemories"] = true
 	}
 	if skills := run.skillSource(ctx); len(skills.docs) != 0 {
 		options["skillsCatalog"] = skills.catalog()
 		options["onSkillsSearch"] = ax.AxSkillsSearchFn(skills.load)
-		// Ax keeps skillsCatalog for discover() but renders it in no stage's
-		// prompt (Go port, 2026-12-01), so the model would not know a skill
-		// exists. Once Ax lists it, drop this input: TestLeadLoadsOnlyCatalogSkills
-		// fails when the catalog is in the prompt twice.
-		input["saved_skills"] = skills.listing()
 		if proposes {
 			runtime.loadSkills = skills.load
 		}
@@ -495,9 +491,7 @@ func (l *Lead) Run(ctx context.Context, req Request) (Response, error) {
 		input["attached"] = normalizeValue(req.Context)
 	}
 	if seed := memories.seed(req.Instruction); len(seed) != 0 {
-		// A signature field, not Ax's memories input: Ax hands that only to the
-		// code stages, and the reply stage must follow the user's preferences.
-		input["saved_memories"] = seed
+		input["memories"] = seed
 	}
 	if permissions := leadPermissions(l.config.ReadOnly, req.Capabilities); permissions != "" {
 		input["permissions"] = permissions
@@ -1106,15 +1100,6 @@ func (s leadSkillSource) catalog() []ax.Value {
 	values := make([]ax.Value, 0, len(s.docs))
 	for _, doc := range s.docs {
 		values = append(values, ax.Object("id", doc.ID, "name", doc.Name, "description", doc.Description))
-	}
-	return values
-}
-
-// listing is what the model sees before loading anything.
-func (s leadSkillSource) listing() []ax.Value {
-	values := make([]ax.Value, 0, len(s.docs))
-	for _, doc := range s.docs {
-		values = append(values, ax.Object("name", doc.Name, "description", doc.Description))
 	}
 	return values
 }
