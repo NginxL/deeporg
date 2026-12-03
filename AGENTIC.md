@@ -377,7 +377,7 @@ a machine-actionable `refusal` object next to `status: "blocked"`:
 
 | Field | Meaning |
 | :--- | :--- |
-| `code` | Stable identifier (`access_unauthorized`, `capability_disabled`, `mutation_evidence_required`, `artifact_kind_locked`, ...). |
+| `code` | Stable identifier (`access_unauthorized`, `capability_disabled`, `workflow_detail_required`, `artifact_kind_locked`, ...). |
 | `blocked_action` | The tool call or answer that was stopped. |
 | `because` | Evidence-backed reasons, safe to show the caller. |
 | `unblock` | Ordered steps — each names a tool and args — that gather the missing evidence or capability. Steps are filtered to the caller's visible capabilities, so they never leak roots the caller cannot see. |

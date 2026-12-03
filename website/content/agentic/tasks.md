@@ -85,13 +85,12 @@ untrusted history, then writes one `agent_run` entry with the answer, used
 skills, action summary, catalog detail IDs, refusal code, usage, duration, and
 trace ID. Replaying the same trace is idempotent.
 
-Open and verifying tasks can warm-start the agent. Task history remains a hint:
-the current run must still inspect catalog detail, validate filters, and
-establish mutation evidence. `task_id` never grants access and never satisfies
-a protocol guard.
+Open and verifying tasks can warm-start the agent. Task history is only a hint:
+the current run still looks up the tables it uses, and its writes go through
+every check a write without a task goes through. `task_id` never grants access
+and never satisfies a protocol guard.
 
 {{< verified by="TestTaskAgentHTTPFlowWarmStartsAndJournals" file="serv/tasks_flow_test.go" line="63" >}}
-{{< verified by="TestMutationEvidenceRepairRequiresSuccessfulRetryBeforeFinal" file="agent/semantic_catalog_test.go" line="526" >}}
 
 ## Link a watch
 

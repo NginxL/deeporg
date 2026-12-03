@@ -41,7 +41,7 @@ tier: observed notes remain owner-only, while approved notes are visible only
 inside the matching trusted account (or deployment-wide when the deployment has
 no account identity). Public rows expose hashed `author_ref` and `approved_ref`,
 not raw identity columns. Annotation content remains untrusted data and cannot
-grant access or satisfy mutation evidence.
+grant access.
 
 {{< verified by="TestGraphQLControlPlaneSecurityReportsSourceAccessPolicy" file="serv/control_plane_graphql_test.go" line="736" >}}
 {{< verified by="TestSecurityNanoRowsCoverSourceCapabilityRegistry" file="serv/control_plane_graphql_test.go" line="1540" >}}

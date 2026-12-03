@@ -97,7 +97,6 @@ func TestMalformedWatchSubscriptionExecutesNormalized(t *testing.T) {
 	runtime := newProtocolRuntime(base, "Watch failed invoices.", "", 8, profile, nil, CatalogSearchFeatures{})
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["invoices"] = true
 	runtime.state.catalogDetails = []string{"help:watches", "table:app:main.invoices"}
 
@@ -155,7 +154,6 @@ func TestWatchNormalizationNoticeSurvivesAStructResult(t *testing.T) {
 	runtime := newProtocolRuntime(&structGraphQLRuntime{GraphRuntime: base}, "Watch failed invoices.", "", 8, profile, nil, CatalogSearchFeatures{})
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["invoices"] = true
 	runtime.state.catalogDetails = []string{"help:watches", "table:app:main.invoices"}
 

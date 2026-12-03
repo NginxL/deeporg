@@ -265,7 +265,7 @@ func (s *graphJinCodeSession) Execute(code string, options map[string]ax.Value) 
 	if usesGraphJinCallable && !s.explicitHandoff {
 		// A real GraphJin call supplies fresh, same-run evidence and is still
 		// governed by the protocol runtime. Do not let the context-orientation
-		// guard preempt stricter query/mutation evidence checks.
+		// guard preempt the stricter query evidence checks.
 		s.handoffRead = true
 	}
 	if !s.executorStage {

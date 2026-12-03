@@ -702,59 +702,6 @@ func sortedKeys(values map[string]ax.Tool) []string {
 	return keys
 }
 
-func TestRunBlocksUnverifiedMutation(t *testing.T) {
-	program := &fakeProgram{output: map[string]ax.Value{"status": StatusAnswered, "answer": "done"}}
-	rt := &fakeRuntime{}
-	runner := newAgent(Config{TimeoutSeconds: 5}, rt,
-		WithClientFactory(func(Config) (ax.AIClient, error) { return fakeClient{}, nil }),
-		WithProgramFactory(func(_ string, options map[string]ax.Value) Program {
-			program.options = options
-			program.onForward = func(p *fakeProgram) {
-				// Security evidence satisfies the control-plane gate but not the
-				// per-target mutation-shape gate.
-				callProgramTool(t, p, "query_catalog", map[string]ax.Value{"id": "help:security"})
-				_, _ = callProgramToolError(p, "execute_graphql", map[string]ax.Value{
-					"query": `mutation { products(insert: {name: "x"}) { id } }`,
-				})
-			}
-			return program
-		}),
-	)
-
-	resp, err := runner.Run(context.Background(), Request{Instruction: "add a product", Capabilities: profileWithRoleAndRoots("user")})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if resp.Status != StatusBlocked {
-		t.Fatalf("status = %s, want blocked: %+v", resp.Status, resp)
-	}
-	if !responseHasProtocolError(resp, "mutation_evidence_required") {
-		t.Fatalf("missing mutation_evidence_required error: %+v", resp.Errors)
-	}
-	if resp.Refusal == nil || resp.Refusal.Code != "mutation_evidence_required" || resp.Refusal.BlockedAction != toolExecuteGraphQL {
-		t.Fatalf("unexpected refusal: %+v", resp.Refusal)
-	}
-	if len(resp.Refusal.Unblock) == 0 || resp.Refusal.Unblock[0].Tool != toolQueryCatalog {
-		t.Fatalf("missing mutation unblock step: %+v", resp.Refusal.Unblock)
-	}
-	// The refusal now surfaces the same step the in-run repair computes. With no
-	// catalog id registered for the target in this fake, that is the exact
-	// kind-enumeration fallback, with the table named in the reason — not the
-	// old free-text search.
-	step := resp.Refusal.Unblock[0]
-	if kind := fmt.Sprint(step.Args["kind"]); kind != "table" {
-		t.Fatalf("mutation unblock args = %v, want the table enumeration fallback", step.Args)
-	}
-	if !strings.Contains(step.Reason, "products") {
-		t.Fatalf("mutation unblock reason = %q, want it to name the target table", step.Reason)
-	}
-	for _, call := range rt.calls {
-		if call == "execute_graphql" {
-			t.Fatal("unverified mutation must not reach the runtime")
-		}
-	}
-}
-
 func TestRunAllowsMutationAfterTableDetail(t *testing.T) {
 	program := &fakeProgram{output: map[string]ax.Value{"status": StatusAnswered, "answer": "done"}}
 	runner := newAgent(Config{TimeoutSeconds: 5}, &fakeRuntime{},

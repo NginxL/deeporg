@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -404,11 +403,12 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 		return runtime
 	}
 
-	t.Run("a write needs no security or runtime guidance", func(t *testing.T) {
-		// GraphJin used to refuse the first write until help:security and
-		// help:runtime were read, then fetched them itself, kept them from
-		// the model and asked for the identical call again. The write now
-		// meets the guards that check the write itself.
+	t.Run("a write is not held for catalog reads", func(t *testing.T) {
+		// GraphJin used to hold a first write until help:security and
+		// help:runtime were read, and then until the target table's card was
+		// read, fetching it itself when the model did not. Neither changed
+		// what the model sent (0 refusals and 5 identical resends over 4,407
+		// benchmark episodes), so the write now goes straight to the engine.
 		runtime := newRuntime(t)
 		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
@@ -416,61 +416,13 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
 			"query": `mutation { products(insert: {name: "x"}) { id } }`,
 		})
-		if err == nil || !strings.Contains(err.Error(), "mutation-shape evidence") {
-			t.Fatalf("the first write should meet the mutation-evidence guard: %v", err)
+		if err != nil && strings.Contains(err.Error(), "did NOT execute") {
+			t.Fatalf("the write was held before reaching the engine: %v", err)
 		}
-		if strings.Contains(err.Error(), "security and runtime guidance") {
-			t.Fatalf("the write was held for help cards: %v", err)
-		}
-	})
-
-	t.Run("mutation evidence supplied on repeat refusal", func(t *testing.T) {
-		// The first refusal is the teaching moment; a model that re-sends the
-		// same blocked write gets the table card supplied instead of a spiral.
-		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-			t.Fatal(err)
-		}
-		write := map[string]any{"query": `mutation { products(insert: {name: "x"}) { id } }`}
-		_, err := runtime.ExecuteGraphQL(context.Background(), write)
-		if err == nil || !strings.Contains(err.Error(), "mutation-shape evidence") {
-			t.Fatalf("first refusal should throw the teaching: %v", err)
-		}
-		_, err = runtime.ExecuteGraphQL(context.Background(), write)
-		if err == nil || !strings.Contains(err.Error(), "loaded the catalog detail") {
-			t.Fatalf("repeat refusal should supply the evidence and throw the retry instruction: %v", err)
-		}
-		out, err := runtime.ExecuteGraphQL(context.Background(), write)
-		if err != nil && strings.Contains(err.Error(), "mutation-shape evidence") {
-			t.Fatalf("third attempt still refused for mutation evidence: %v", err)
-		}
-		_ = out
-	})
-
-	t.Run("repeat refusal for an unresolvable table still refuses", func(t *testing.T) {
-		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-			t.Fatal(err)
-		}
-		write := map[string]any{"query": `mutation { ghosts(insert: {name: "x"}) { id } }`}
-		for attempt := 1; attempt <= 2; attempt++ {
-			_, err := runtime.ExecuteGraphQL(context.Background(), write)
-			if err == nil || !strings.Contains(err.Error(), "mutation-shape evidence") {
-				t.Fatalf("attempt %d should refuse with the thrown teaching: %v", attempt, err)
+		for _, violation := range runtime.state.violations {
+			if violation.Blocking {
+				t.Fatalf("the write recorded a blocking violation: %+v", violation)
 			}
-		}
-	})
-
-	t.Run("mutation shape", func(t *testing.T) {
-		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-			t.Fatal(err)
-		}
-		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-			"query": `mutation { products(insert: {name: "x"}) { id } }`,
-		})
-		if err == nil || !strings.Contains(err.Error(), "table:app:main.products") {
-			t.Fatalf("the thrown refusal must name the exact table detail: %v", err)
 		}
 	})
 
@@ -500,171 +452,8 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 			t.Fatalf("the refusal should record its violation: %+v", runtime.state.violations)
 		}
 	})
-
-	t.Run("watch mutation shape", func(t *testing.T) {
-		runtime := newRuntime(t)
-		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-			t.Fatal(err)
-		}
-		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-			"query": `mutation { gj_watch(insert: {name: "late_products", query: "subscription { products { id } }"}) { id } }`,
-		})
-		if err == nil || !strings.Contains(err.Error(), "help:watches") {
-			t.Fatalf("the thrown watch refusal must name help:watches: %v", err)
-		}
-		if !strings.Contains(err.Error(), "table:app:main.products") {
-			t.Fatalf("the thrown watch refusal must name the embedded subscription table: %v", err)
-		}
-	})
 }
 
-func TestMutationEvidenceRepairRequiresSuccessfulRetryBeforeFinal(t *testing.T) {
-	base := &successfulExecutionRuntime{}
-	base.catalogOverride = func(args map[string]any) any {
-		if len(detailIDsFromArgs(args)) != 0 {
-			return fakeCatalogResult(args)
-		}
-		return map[string]any{
-			"count": 1,
-			"cards": []any{map[string]any{
-				"id": "table:app:main.products", "kind": "table", "table_name": "products",
-			}},
-		}
-	}
-	runtime := newProtocolRuntime(base, "add a product", "", 40, profileWithRoleAndRoots("user"), nil, CatalogSearchFeatures{})
-	if _, err := runtime.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
-		t.Fatal(err)
-	}
-	query := `mutation { products(insert: {name: "x"}) { id } }`
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": query})
-	if err == nil || !strings.Contains(err.Error(), "mutation-shape evidence") {
-		t.Fatalf("first mutation should throw the evidence requirement: %v", err)
-	}
-	if pending := runtime.state.pendingRequiredFinalization(); !strings.HasPrefix(pending, "execution_evidence_required:") {
-		t.Fatalf("pending before detail = %q", pending)
-	}
-	continuation := runtime.state.pendingRequiredFinalizationContinuation()
-	if !strings.Contains(continuation, `table:app:main.products`) || strings.Contains(continuation, "execute_graphql") {
-		t.Fatalf("discovery continuation = %q, want exact detail only", continuation)
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "table:app:main.products"}); err != nil {
-		t.Fatal(err)
-	}
-	if pending := runtime.state.pendingRequiredFinalization(); !strings.HasPrefix(pending, "execution_retry_required:") {
-		t.Fatalf("pending after detail = %q", pending)
-	}
-	if continuation := runtime.state.pendingRequiredFinalizationContinuation(); continuation != "" {
-		t.Fatalf("post-detail continuation = %q, model must re-author the mutation", continuation)
-	}
-	second, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": query})
-	if err != nil || executionFailed(second) || base.graphqlCalls != 1 {
-		t.Fatalf("repaired mutation = %+v err=%v calls=%d", second, err, base.graphqlCalls)
-	}
-	if runtime.state.hasBlockingViolation() || runtime.state.pendingRequiredFinalization() != "" {
-		t.Fatalf("successful retry left blocking state: violations=%+v pending=%q", runtime.state.violations, runtime.state.pendingRequiredFinalization())
-	}
-}
-
-func TestCrossSourceHandoffRequiresEverySelectedSourceDetail(t *testing.T) {
-	base := &successfulExecutionRuntime{}
-	base.catalogOverride = fakeCatalogResult
-	runtime := newProtocolRuntime(base, "compare customer orders with support tickets", "", 40, nil, nil, CatalogSearchFeatures{})
-	if _, err := runtime.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-		t.Fatal(err)
-	}
-	runtime.state.recordDistilledSourceIDs(map[string]any{
-		"sources": []any{
-			map[string]any{"id": "source:crm"},
-			map[string]any{"id": "source:support"},
-		},
-	})
-
-	query := `query { customers { id } }`
-	// The guarantee is that no cross-source GraphQL executes until every selected
-	// source has been inspected. GraphJin now does the inspecting instead of spending
-	// an actor step demanding it — the ids are already known — so the first attempt
-	// returns the source cards and still does not execute.
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": query})
-	if err == nil || base.graphqlCalls != 0 {
-		t.Fatalf("cross-source guard should supply and throw without executing: err=%v calls=%d", err, base.graphqlCalls)
-	}
-	for _, want := range []string{"did NOT execute", "GraphJin loaded the selected source details", "source:crm", "source:support"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the exception must carry %q: %v", want, err)
-		}
-	}
-	for _, id := range []string{"source:crm", "source:support"} {
-		if !runtime.state.hasCatalogDetailID(id) {
-			t.Fatalf("catalog details = %+v, missing %s", runtime.state.catalogDetails, id)
-		}
-	}
-	second, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": query})
-	if err != nil || executionFailed(second) || base.graphqlCalls != 1 {
-		t.Fatalf("cross-source retry = %+v err=%v calls=%d", second, err, base.graphqlCalls)
-	}
-	if runtime.state.hasBlockingViolation() || runtime.state.pendingRequiredFinalization() != "" {
-		t.Fatalf("cross-source retry left blocking state: violations=%+v pending=%q", runtime.state.violations, runtime.state.pendingRequiredFinalization())
-	}
-}
-
-func TestMutationEvidenceRepairRoutesWeakModelBroadSearchToExactTableEvidence(t *testing.T) {
-	base := &successfulExecutionRuntime{}
-	base.catalogOverride = fakeCatalogResult
-	runtime := newProtocolRuntime(base, "close support ticket 2", "", 40, profileWithRoleAndRoots("user"), nil, CatalogSearchFeatures{})
-	if _, err := runtime.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	runtime.state.catalogIDs["table:app:main.support_tickets"] = true
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
-		t.Fatal(err)
-	}
-
-	// A Hasura-dialect root resolves to its real table: the refusal asks for
-	// support_tickets, not for the verb-prefixed spelling, and it no longer
-	// demands the mutation dialect docs — core lowers and executes this syntax.
-	query := `mutation { update_support_tickets_by_pk(pk_columns: {id: 2}, _set: {status: "resolved"}) { id } }`
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": query})
-	if err == nil || !strings.Contains(err.Error(), "mutation-shape evidence") {
-		t.Fatalf("first mutation should throw the evidence requirement: %v", err)
-	}
-	if !strings.Contains(err.Error(), "table:app:main.support_tickets") {
-		t.Fatalf("the thrown refusal must name the real table: %v", err)
-	}
-	if strings.Contains(err.Error(), "help:mutations") {
-		t.Fatalf("supported syntax must not demand dialect docs: %v", err)
-	}
-
-	// This reproduces the weak-model failure from the public run: it ignores the
-	// exact next args and asks for another broad table enumeration. The protocol
-	// should execute the already-selected narrow continuation instead.
-	out, err := runtime.QueryCatalog(context.Background(), map[string]any{"kind": "table", "limit": 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := stringSliceArg(base.args, "ids"); !containsString(got, "table:app:main.support_tickets") {
-		t.Fatalf("routed catalog args = %+v, want exact pending repair", base.args)
-	}
-	if len(catalogCards(out)) == 0 || !runtime.state.hasCatalogDetailID("table:app:main.support_tickets") {
-		t.Fatalf("routed catalog result = %+v state=%+v", out, runtime.state.catalogDetails)
-	}
-	if pending := runtime.state.pendingRequiredFinalization(); !strings.HasPrefix(pending, "execution_retry_required:") {
-		t.Fatalf("pending after routed detail = %q, want retry requirement", pending)
-	}
-
-	// With the table's evidence in hand the Hasura-syntax write simply runs.
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": query}); err != nil {
-		t.Fatalf("a supported-dialect write with evidence in hand must execute: %v", err)
-	}
-	if base.graphqlCalls != 1 {
-		t.Fatalf("the retry should reach the runtime once, calls=%d", base.graphqlCalls)
-	}
-}
 func TestWatchDetailDidYouMeanUsesKnownHelpID(t *testing.T) {
 	base := &fakeRuntime{catalogOverride: func(args map[string]any) any {
 		if id := stringArg(args, "id"); id == "workflow:deeporg_new_payments" {
@@ -685,51 +474,8 @@ func TestWatchDetailDidYouMeanUsesKnownHelpID(t *testing.T) {
 	if got := stringArg(base.args, "id"); got != "help:watches" {
 		t.Fatalf("corrected detail id = %q, want help:watches", got)
 	}
-	if len(catalogCards(out)) != 1 || !runtime.state.hasCatalogDetailID("help:watches") {
+	if len(catalogCards(out)) != 1 || !containsString(runtime.state.catalogDetails, "help:watches") {
 		t.Fatalf("corrected watch detail = %+v state=%+v", out, runtime.state.catalogDetails)
-	}
-}
-
-func TestWatchCreationRecoversThroughContractAndEmbeddedSubscriptionDetail(t *testing.T) {
-	base := &successfulExecutionRuntime{}
-	base.catalogOverride = fakeCatalogResult
-	profile := profileWithRoleAndRoots("user", systemRootWatch)
-	runtime := newProtocolRuntime(base, "watch newly recorded payments", "", 40, profile, nil, CatalogSearchFeatures{})
-	if _, err := runtime.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	runtime.state.catalogIDs["help:watches"] = true
-	runtime.state.catalogIDs["table:app:main.payments"] = true
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
-		t.Fatal(err)
-	}
-	args := map[string]any{
-		"query": `mutation($watch: JSON!) { gj_watch(insert: $watch) { id name } }`,
-		"variables": map[string]any{"watch": map[string]any{
-			"name":  "new_payments",
-			"query": `subscription($cursor: Cursor) { payments(first: 25, after: $cursor) { id created_at } payments_cursor }`,
-		}},
-	}
-	_, err := runtime.ExecuteGraphQL(context.Background(), cloneAnyMap(args))
-	if err == nil || base.graphqlCalls != 0 {
-		t.Fatalf("watch prerequisite should throw before execution, err=%v calls=%d", err, base.graphqlCalls)
-	}
-	for _, id := range []string{"help:watches", "table:app:main.payments"} {
-		if !strings.Contains(err.Error(), id) {
-			t.Fatalf("the thrown prerequisite must name %s: %v", id, err)
-		}
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"search": "another broad attempt"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"help:watches", "table:app:main.payments"} {
-		if !runtime.state.hasCatalogDetailID(id) {
-			t.Fatalf("watch detail state = %+v, missing %s", runtime.state.catalogDetails, id)
-		}
-	}
-	second, err := runtime.ExecuteGraphQL(context.Background(), cloneAnyMap(args))
-	if err != nil || executionFailed(second) || base.graphqlCalls != 1 {
-		t.Fatalf("watch retry = %+v err=%v calls=%d", second, err, base.graphqlCalls)
 	}
 }
 
@@ -1020,11 +766,11 @@ func TestProtocolUnreturnedCatalogDetailIDsDoNotAuthorizeGuards(t *testing.T) {
 		assert func(*testing.T, *discoveryState)
 	}{
 		{
-			name: "table mutation shape",
+			name: "table detail",
 			id:   "table:app:main.usage_events",
 			assert: func(t *testing.T, state *discoveryState) {
-				if state.tablesDetailed["usage_events"] || len(state.missingMutationEvidence([]string{"usage_events"})) == 0 {
-					t.Fatal("unreturned table id authorized mutation-shape evidence")
+				if state.tablesDetailed["usage_events"] {
+					t.Fatal("unreturned table id was recorded as read")
 				}
 			},
 		},
@@ -1249,143 +995,6 @@ func TestSemanticAgentInspectsCoveragePathBeforeExecution(t *testing.T) {
 	}
 }
 
-// TestMutationEvidenceNextKeepsResolvedIDs pins the creation defect found in
-// benchmark run 35621a4f: one unresolved mutation target discarded every catalog
-// id that did resolve and returned a bare "enumerate visible tables" directive.
-// The model obeyed it literally, received a table list, retried the same mutation,
-// and was rejected identically until the step budget ran out — a list is not the
-// by-id detail lookup this guard requires.
-func TestMutationEvidenceNextKeepsResolvedIDs(t *testing.T) {
-	state := newDiscoveryState("Create a watch for churn risk accounts.")
-	state.catalogIDs["table:app:main.accounts"] = true
-
-	// gj_watch resolves to help:watches, accounts resolves to its table card, and
-	// the invented subscription root does not resolve at all.
-	next := state.mutationEvidenceNext([]string{systemRootWatch, "accounts", "churn_risk_accounts"})
-	args, _ := next["args"].(map[string]any)
-	if args == nil {
-		t.Fatalf("continuation carried no args: %#v", next)
-	}
-	ids, _ := args["ids"].([]any)
-	if len(ids) == 0 {
-		t.Fatalf("resolved ids were discarded by an unresolved target: %#v", args)
-	}
-	var haveTable, haveWatchHelp bool
-	for _, id := range ids {
-		switch fmt.Sprint(id) {
-		case "table:app:main.accounts":
-			haveTable = true
-		case "help:watches":
-			haveWatchHelp = true
-		}
-	}
-	if !haveTable || !haveWatchHelp {
-		t.Fatalf("continuation must name every resolvable id, got %#v", ids)
-	}
-	if _, listed := args["kind"]; listed {
-		t.Fatalf("continuation fell back to enumeration despite resolvable ids: %#v", args)
-	}
-	reason := fmt.Sprint(next["reason"])
-	if !strings.Contains(reason, "churn_risk_accounts") {
-		t.Fatalf("continuation must name the unresolved target so it can be located: %q", reason)
-	}
-}
-
-// TestMutationEvidenceNextEnumeratesOnlyWhenNothingResolves keeps the fallback
-// for the genuinely-unknown case, and states plainly that a list is insufficient.
-func TestMutationEvidenceNextEnumeratesOnlyWhenNothingResolves(t *testing.T) {
-	state := newDiscoveryState("Close a ticket.")
-	next := state.mutationEvidenceNext([]string{"mystery_table"})
-	args, _ := next["args"].(map[string]any)
-	if args == nil || args["kind"] != "table" {
-		t.Fatalf("expected table enumeration when nothing resolves: %#v", next)
-	}
-	reason := fmt.Sprint(next["reason"])
-	for _, want := range []string{"mystery_table", "does not satisfy"} {
-		if !strings.Contains(reason, want) {
-			t.Fatalf("fallback reason must name the target and reject list-only evidence, got %q", reason)
-		}
-	}
-}
-
-// TestSupplyMutationEvidenceDischargesKnownTarget pins the fix that took DeepORG
-// watch creation off zero. The recovery already named the exact catalog id, and
-// the model still did not fetch it, so every creation episode looped on
-// mutation_evidence_required until its step budget ran out. GraphJin knows the id
-// and can fetch the detail itself, exactly as history_read_required supplies the
-// bounded history rather than naming a global for the model to read.
-func TestSupplyMutationEvidenceDischargesKnownTarget(t *testing.T) {
-	base := &recordingRuntime{cards: []map[string]any{{
-		"id": "table:app:main.accounts", "kind": "table", "table_name": "accounts",
-	}}}
-	rt := &protocolRuntime{base: base, state: newDiscoveryState("Watch churn-risk accounts.")}
-	rt.state.catalogIDs["table:app:main.accounts"] = true
-
-	out, ok := rt.supplyMutationEvidence(context.Background(), []string{"accounts"})
-	if !ok {
-		t.Fatal("a resolvable target must be discharged rather than rejected")
-	}
-	mapped := mapValue(normalizeValue(out))
-	if mapped["graphjin_protocol"] != "mutation_shape_evidence_supplied" {
-		t.Fatalf("unexpected payload: %#v", mapped)
-	}
-	if len(anySlice(mapped["cards"])) == 0 {
-		t.Fatalf("supplied evidence carried no catalog cards: %#v", mapped)
-	}
-	if base.catalogCalls != 1 {
-		t.Fatalf("expected exactly one catalog fetch, got %d", base.catalogCalls)
-	}
-	// The prerequisite must now be satisfied so the re-authored mutation proceeds.
-	if missing := rt.state.missingMutationEvidence([]string{"accounts"}); len(missing) != 0 {
-		t.Fatalf("supplied evidence did not satisfy the guard, still missing %v", missing)
-	}
-	// One shot only: a second miss must fall through to the loud rejection.
-	if _, ok := rt.supplyMutationEvidence(context.Background(), []string{"invoices"}); ok {
-		t.Fatal("evidence supply must apply at most once per run")
-	}
-}
-
-// TestSupplyMutationEvidenceRejectsUnknownTarget keeps an invented target failing
-// loudly: GraphJin can only discharge a prerequisite it can actually resolve.
-func TestSupplyMutationEvidenceRejectsUnknownTarget(t *testing.T) {
-	base := &recordingRuntime{}
-	rt := &protocolRuntime{base: base, state: newDiscoveryState("Watch churn risk.")}
-	if _, ok := rt.supplyMutationEvidence(context.Background(), []string{"churn_risk_accounts"}); ok {
-		t.Fatal("an unresolvable target must not be silently discharged")
-	}
-	if base.catalogCalls != 0 {
-		t.Fatalf("no catalog fetch should happen for an unresolvable target, got %d", base.catalogCalls)
-	}
-}
-
-// recordingRuntime is a GraphRuntime that returns fixed catalog cards and counts
-// lookups, so a test can assert both the payload and that GraphJin fetched once.
-type recordingRuntime struct {
-	cards        []map[string]any
-	catalogCalls int
-}
-
-func (r *recordingRuntime) QueryCatalog(context.Context, map[string]any) (any, error) {
-	r.catalogCalls++
-	cards := make([]any, 0, len(r.cards))
-	for _, card := range r.cards {
-		cards = append(cards, card)
-	}
-	return map[string]any{"cards": cards}, nil
-}
-
-func (r *recordingRuntime) GraphQLHelp(context.Context, map[string]any) (any, error) {
-	return map[string]any{"cards": []any{}}, nil
-}
-
-func (r *recordingRuntime) ValidateWhereClause(context.Context, map[string]any) (any, error) {
-	return map[string]any{}, nil
-}
-
-func (r *recordingRuntime) ExecuteGraphQL(context.Context, map[string]any) (any, error) {
-	return map[string]any{}, nil
-}
-
 // TestCatalogCardEvidenceRecordsWhatTheModelSaw closes a diagnostic gap that cost
 // two wrong diagnoses in two days: action summaries recorded that a card was
 // returned but never what it said, so "did the model actually have this guidance?"
@@ -1498,188 +1107,9 @@ func TestMalformedWatchSubscriptionStringDetection(t *testing.T) {
 	}
 }
 
-// TestMutationEvidenceIsSuppliedPerTable pins the scope of the mutation-shape
-// supply. A single run-wide flag meant a write touching a second table was refused
-// because a first one had already been helped — the same one-shot mistake corrected
-// twice elsewhere in this file, and the reason the watch prerequisite kept firing
-// after the supply existed.
-func TestMutationEvidenceIsSuppliedPerTable(t *testing.T) {
-	state := newDiscoveryState("watch failed invoices and urgent tickets")
-	state.mutationEvidenceSuppliedFor = map[string]bool{"invoices": true}
-
-	if !state.mutationEvidenceSuppliedFor["invoices"] {
-		t.Fatal("a supplied table must be recorded")
-	}
-	if state.mutationEvidenceSuppliedFor["support_tickets"] {
-		t.Fatal("an unsupplied table must not inherit another table's supply")
-	}
-}
-
-// TestCrossSourceSupplyResolvesSectionIDs pins the id shape that made the supply
-// inert in its first measured run. The distiller selects sections —
-// source:<name>:capabilities — the catalog serves cards, and asking for the section
-// verbatim returns nothing: the supply fired zero times while the guard refused 8
-// of 24 cross-source episodes on ids nobody could fetch.
-func TestCrossSourceSupplyResolvesSectionIDs(t *testing.T) {
-	if got := sourceCardID("source:account_health_api:capabilities"); got != "source:account_health_api" {
-		t.Fatalf("sourceCardID = %q", got)
-	}
-	if got := sourceCardID("source:crm"); got != "source:crm" {
-		t.Fatalf("a plain card id must pass through, got %q", got)
-	}
-	if got := sourceCardID("table:app:main.accounts"); got != "table:app:main.accounts" {
-		t.Fatalf("non-source ids must pass through, got %q", got)
-	}
-
-	base := &successfulExecutionRuntime{}
-	base.catalogOverride = fakeCatalogResult
-	runtime := newProtocolRuntime(base, "combine the account with the health api", "", 40, nil, nil, CatalogSearchFeatures{})
-	if _, err := runtime.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-		t.Fatal(err)
-	}
-	runtime.state.recordDistilledSourceIDs(map[string]any{
-		"sources": []any{
-			map[string]any{"id": "source:account_health_api:capabilities"},
-			map[string]any{"id": "source:app"},
-		},
-	})
-
-	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": `query { accounts { id account_health { health } } }`})
-	if err == nil || base.graphqlCalls != 0 {
-		t.Fatalf("the supply should throw without executing: err=%v calls=%d", err, base.graphqlCalls)
-	}
-	if !strings.Contains(err.Error(), "GraphJin loaded the selected source details") || !strings.Contains(err.Error(), "source:account_health_api:capabilities") {
-		t.Fatalf("the exception should name the resolved sections: %v", err)
-	}
-	// The card is what gets fetched; the section requirement is satisfied by it.
-	if !runtime.state.hasCatalogDetailID("source:account_health_api") {
-		t.Fatalf("card detail not recorded: %+v", runtime.state.catalogDetails)
-	}
-	if len(runtime.state.missingDistilledSourceDetails()) != 0 {
-		t.Fatalf("section requirement should be satisfied by the card, still missing %v",
-			runtime.state.missingDistilledSourceDetails())
-	}
-}
-
-// echoingCatalogRuntime returns a card for whatever id was asked for, so a test
-// can satisfy a guard the way a compliant model would — by actually fetching what
-// the guard named. A fixed card list cannot, because evidence is recorded from
-// the cards that come back.
-type echoingCatalogRuntime struct{ graphqlCalls int }
-
-func (r *echoingCatalogRuntime) QueryCatalog(_ context.Context, args map[string]any) (any, error) {
-	cards := make([]any, 0, 2)
-	for _, id := range append(anySlice(args["ids"]), args["id"]) {
-		name := fmt.Sprint(id)
-		if name == "" || name == "<nil>" {
-			continue
-		}
-		card := map[string]any{"id": name, "kind": "help"}
-		if strings.HasPrefix(name, "table:") {
-			card["kind"] = "table"
-			card["table_name"] = tableNameFromCatalogID(name)
-			card["columns"] = []any{map[string]any{"name": "id"}, map[string]any{"name": "seen"}}
-		}
-		cards = append(cards, card)
-	}
-	return map[string]any{"cards": cards}, nil
-}
-
-func (r *echoingCatalogRuntime) GraphQLHelp(context.Context, map[string]any) (any, error) {
-	return map[string]any{"cards": []any{}}, nil
-}
-func (r *echoingCatalogRuntime) ValidateWhereClause(context.Context, map[string]any) (any, error) {
-	return map[string]any{}, nil
-}
-func (r *echoingCatalogRuntime) ExecuteGraphQL(context.Context, map[string]any) (any, error) {
-	r.graphqlCalls++
-	return map[string]any{"data": map[string]any{"ok": true}}, nil
-}
-
-// TestWatchRootsShareTheMutationEvidenceEscape covers the half of the reactive
-// family that never could.
-//
-// missingMutationEvidence demands evidence for gj_watch and gj_watch_event
-// identically and systemRootHelpIDs documents both, but the escape that hands
-// that evidence over matched only gj_watch, by exact name. Normally the
-// system-root contract supply masks this: it fetches help:watches, which counts
-// as watch evidence for either root. It is supplied at most once per run though,
-// so a run that already spent it — on gj_task, say — reaches the mutation with no
-// watch evidence and no way to get any. That is the state pinned here.
-//
-// Measured across a paired benchmark run, the guard demanded gj_watch_event 329
-// times against gj_watch's 132, refused 15 episodes and discharged only 4.
-func TestWatchRootsShareTheMutationEvidenceEscape(t *testing.T) {
-	for _, root := range []string{systemRootWatch, systemRootWatchEvent} {
-		t.Run(root, func(t *testing.T) {
-			base := &echoingCatalogRuntime{}
-			profile := profileWithRoleAndRoots("user", systemRootWatch, systemRootWatchEvent)
-			profile.AllowedActions = []string{
-				CapabilityActionDataUpdate, CapabilityActionDataInsert,
-				root + ".update", root + ".insert",
-			}
-			rt := newProtocolRuntime(base, "acknowledge the urgent ticket alerts", "", 8, profile, nil, CatalogSearchFeatures{})
-			rt.state.catalogIDs["table:"+root] = true
-			// The run already spent its one contract supply, so help:watches was
-			// never recorded and cannot be supplied again. It has inspected an
-			// unrelated table, which satisfies the generic detail requirement
-			// while leaving this write with no watch evidence at all — the exact
-			// state the recorded episodes reached.
-			rt.state.systemRootDiscoverySupplied = true
-			rt.state.catalogDetails = append(rt.state.catalogDetails, "table:app:main.support_tickets")
-			rt.state.catalogIDs["table:app:main.support_tickets"] = true
-			rt.state.tablesDetailed["support_tickets"] = true
-			args := map[string]any{
-				"query": "mutation { " + root + `(where: {id: {eq: "e1"}}, update: {seen: true}) { id } }`,
-			}
-
-			// Behave like a compliant model for the guidance guards, which any
-			// model can satisfy, but never fetch the table detail itself — that is
-			// the step the recorded episodes did not take.
-			helpIDs := regexp.MustCompile(`"(help:[a-z0-9_.:]+)"`)
-			var last error
-			for attempt := 0; attempt < 5; attempt++ {
-				if _, last = rt.ExecuteGraphQL(context.Background(), cloneAnyMap(args)); last == nil {
-					break
-				}
-				if strings.Contains(last.Error(), "mutation-shape evidence") ||
-					strings.Contains(last.Error(), "GraphJin loaded the catalog detail") {
-					break
-				}
-				asked := make([]any, 0, 2)
-				for _, m := range helpIDs.FindAllStringSubmatch(last.Error(), -1) {
-					if m[1] != "help:watches" {
-						asked = append(asked, m[1])
-					}
-				}
-				if len(asked) != 0 {
-					if _, err := rt.QueryCatalog(context.Background(), map[string]any{"ids": asked}); err != nil {
-						t.Fatalf("%s could not satisfy a guidance guard: %v", root, err)
-					}
-				}
-				// Otherwise the guard supplied what it needed itself and asked for
-				// a retry; give it one.
-			}
-			if last == nil {
-				t.Fatalf("%s never reached the mutation-evidence step", root)
-			}
-			if !strings.Contains(last.Error(), "GraphJin loaded the catalog detail") {
-				t.Fatalf("%s was refused instead of handed its evidence: %v", root, last)
-			}
-			for _, v := range rt.state.violations {
-				if v.Code == "mutation_evidence_required" {
-					t.Fatalf("%s recorded a dead-end violation despite a resolvable catalog id", root)
-				}
-			}
-		})
-	}
-}
-
-// TestRepeatedReadNamesTheWriteItShouldBeRetrying pins the exit from the trap
-// that dominates the mutation-evidence failures.
+// TestRepeatedReadNamesTheWriteItShouldBeRetrying pins the exit from a trap
+// recorded when writes were still held for table evidence; the workflow guard
+// holds an execution the same way today.
 //
 // Recorded shape, from reactive-delivery-payments and 8 siblings: a read
 // succeeds, the write acting on its row is held back pending evidence, the model
@@ -1696,26 +1126,26 @@ func TestRepeatedReadNamesTheWriteItShouldBeRetrying(t *testing.T) {
 			return fakeCatalogResult(args)
 		}
 		return map[string]any{"count": 1, "cards": []any{map[string]any{
-			"id": "table:app:main.products", "kind": "table", "table_name": "products",
+			"id": "workflow:daily_roast", "kind": "workflow", "name": "daily_roast",
 		}}}
 	}
-	runtime := newProtocolRuntime(base, "add a product", "", 40, profileWithRoleAndRoots("user"), nil, CatalogSearchFeatures{})
+	runtime := newProtocolRuntime(base, "run the daily roast", "", 40, profileWithRoleAndRoots("user", systemRootWorkflowExec), nil, CatalogSearchFeatures{})
 	if _, err := runtime.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:security"}); err != nil {
+	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 		t.Fatal(err)
 	}
 
-	write := `mutation { products(insert: {name: "x"}) { id } }`
+	write := `mutation { gj_workflow_execution(insert: {name: "daily_roast"}) { id } }`
 	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": write}); err == nil {
-		t.Fatal("the write should be held pending evidence")
+		t.Fatal("the execution should be held pending workflow detail")
 	}
-	// Stage one is unchanged: fetch the evidence, and it names the lookup.
+	// Stage one: fetch the evidence, and it names the lookup.
 	if pending := runtime.state.pendingRequiredFinalization(); !strings.HasPrefix(pending, "execution_evidence_required:") {
 		t.Fatalf("pending before detail = %q", pending)
 	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "table:app:main.products"}); err != nil {
+	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "workflow:daily_roast"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1724,7 +1154,7 @@ func TestRepeatedReadNamesTheWriteItShouldBeRetrying(t *testing.T) {
 	if !strings.HasPrefix(pending, "execution_retry_required:") {
 		t.Fatalf("pending after detail = %q", pending)
 	}
-	if !strings.Contains(pending, `products(insert:`) {
+	if !strings.Contains(pending, `gj_workflow_execution(insert:`) {
 		t.Fatalf("retry requirement names no mutation, so a read looks like a valid retry: %q", pending)
 	}
 	if !strings.Contains(pending, "not any earlier read") {

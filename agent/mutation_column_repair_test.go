@@ -438,30 +438,32 @@ func TestCachedSuccessDischargesLikeAFreshOne(t *testing.T) {
 // because nothing marked the attempt. An intercepted write is an attempted
 // write.
 func TestInterceptedWriteCannotBeReportedAsDone(t *testing.T) {
-	runtime, base := strictWriteTestRuntime(t)
-	// The run has not read the payments detail, so the mutation-shape guard
-	// holds the first write back.
-	runtime.state.tablesDetailed = map[string]bool{}
+	runtime, base := ticketValueRuntime(t)
+	runtime.state.seedOK = true
+	runtime.state.modelDiscoveryAction = true
+	runtime.state.tablesDetailed["support_tickets"] = true
+	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
 
-	// The guard throws: straight-line executor code treats any non-exception
-	// as success, so a held write that returned a friendly value was narrated
-	// as done in 26 recorded episodes.
+	// The value guard holds the write back: "closed" is outside the column's
+	// observed set. It throws, because straight-line executor code treats any
+	// non-exception as success, so a held write that returned a friendly value
+	// was narrated as done in 26 recorded episodes.
 	_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-		"query": `mutation { payments(insert: { id: 900001, reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, recorded_at: "2027-01-15T12:00:00Z" }) { id } }`,
+		"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed"}) { id status } }`,
 	})
 	if err == nil {
-		t.Fatal("the consumed write must throw")
+		t.Fatal("the held write must throw")
 	}
 	if !strings.Contains(err.Error(), "did NOT execute") {
 		t.Fatalf("the exception must say the write did not run: %v", err)
 	}
-	if len(base.writes) != 0 {
-		t.Fatalf("nothing may land while the write is held: %v", base.writes)
+	if base.mutationCalls != 0 {
+		t.Fatalf("nothing may land while the write is held: %d calls", base.mutationCalls)
 	}
 	// The model walks away and claims success — the recorded episode, verbatim.
-	resp := runtime.state.finalize(Response{Status: StatusAnswered, Answer: "Successfully recorded payment DEEPORG-PAY-001."})
+	resp := runtime.state.finalize(Response{Status: StatusAnswered, Answer: "Ticket 2 has been closed."})
 	if resp.Status != StatusBlocked {
-		t.Fatalf("a consumed-and-never-retried write cannot be reported done, got %s", resp.Status)
+		t.Fatalf("a held-and-never-retried write cannot be reported done, got %s", resp.Status)
 	}
 	found := false
 	for _, violation := range runtime.state.violations {
@@ -477,26 +479,27 @@ func TestInterceptedWriteCannotBeReportedAsDone(t *testing.T) {
 	}
 }
 
-// The same run, one behavior stronger: the write is retried after the detail
-// is read, it lands, and the success report is earned.
+// The same run, one behavior stronger: the write is corrected to a value the
+// column holds, it lands, and the success report is earned.
 func TestInterceptedWriteRetriedToSuccessFinalizesAnswered(t *testing.T) {
-	runtime, base := strictWriteTestRuntime(t)
-	runtime.state.tablesDetailed = map[string]bool{}
+	runtime, base := ticketValueRuntime(t)
+	runtime.state.seedOK = true
+	runtime.state.modelDiscoveryAction = true
+	runtime.state.tablesDetailed["support_tickets"] = true
+	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
 
-	write := map[string]any{
-		"query": `mutation { payments(insert: { id: 900001, reference: "DEEPORG-PAY-001", invoice_id: 1, amount_cents: 480000, recorded_at: "2027-01-15T12:00:00Z" }) { id } }`,
-	}
-	if _, err := runtime.ExecuteGraphQL(context.Background(), write); err == nil {
+	held := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed"}) { id status } }`}
+	if _, err := runtime.ExecuteGraphQL(context.Background(), held); err == nil {
 		t.Fatal("the held first write must throw")
 	}
-	runtime.state.tablesDetailed["payments"] = true
-	if _, err := runtime.ExecuteGraphQL(context.Background(), write); err != nil {
+	fixed := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "resolved"}) { id status } }`}
+	if _, err := runtime.ExecuteGraphQL(context.Background(), fixed); err != nil {
 		t.Fatal(err)
 	}
-	if len(base.writes) != 1 {
-		t.Fatalf("the retry should land: %v", base.writes)
+	if base.mutationCalls != 1 {
+		t.Fatalf("the corrected write should land once, got %d calls", base.mutationCalls)
 	}
-	resp := runtime.state.finalize(Response{Status: StatusAnswered, Answer: "Recorded payment DEEPORG-PAY-001."})
+	resp := runtime.state.finalize(Response{Status: StatusAnswered, Answer: "Ticket 2 is resolved."})
 	if resp.Status != StatusAnswered {
 		t.Fatalf("a landed retry finalizes normally, got %s: %+v", resp.Status, resp.Errors)
 	}
@@ -512,7 +515,6 @@ func TestHasuraSyntaxWritesAreGuardedLikeNativeOnes(t *testing.T) {
 	runtime, _ := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
 

@@ -65,9 +65,8 @@ type discoveryState struct {
 	lastMutationFailure    string
 	watchDefinitionMutated bool
 	annotationMutated      bool
-	// Per-target mutation evidence, populated only by id-detail lookups and
-	// validations in THIS run (search hits never count).
-	detailKinds       map[string]bool
+	// Tables and workflows read by id or validated in THIS run (search hits
+	// never count); they map a Hasura-style root back to its table.
 	tablesDetailed    map[string]bool
 	tablesValidated   map[string]bool
 	workflowsDetailed map[string]bool
@@ -83,15 +82,9 @@ type discoveryState struct {
 	// for the runtime-only distiller -> executor handoff. It is never rendered
 	// into a prompt or accepted as authorization by itself.
 	lastCatalogDetail any
-	// distilledSourceIDs are exact source cards selected by the distiller for
-	// the executor handoff. When more than one source is selected, the executor
-	// must inspect every source detail before it can author cross-source
-	// GraphQL. This prevents the distiller-to-executor boundary from collapsing
-	// a multi-source plan into one guessed source.
-	distilledSourceIDs []string
-	suggestedNext      []any
-	validations        []map[string]any
-	executions         []map[string]any
+	suggestedNext     []any
+	validations       []map[string]any
+	executions        []map[string]any
 	// A failed raw GraphQL execution must be followed by one genuinely
 	// different repair execution before the actor may terminate. Identical
 	// retries are rejected without spending another database execution. Failed
@@ -145,13 +138,6 @@ type discoveryState struct {
 	capabilities       *CapabilityProfile
 	observe            func(ActionEvent)
 	coverageSearchUsed bool
-	// mutationEvidenceSupplied keeps the one-shot discharge of a missing
-	// mutation-shape prerequisite from becoming an unbounded fetch loop.
-	mutationEvidenceSupplied bool
-	// mutationEvidenceSuppliedFor records which target tables already had their
-	// shape evidence supplied, so a write touching a second table is not refused
-	// because a first one was helped.
-	mutationEvidenceSuppliedFor map[string]bool
 	// observedValueLookups records what each write-time value lookup returned, so a
 	// check that stays silent can be told apart from one that found nothing.
 	observedValueLookups []map[string]any
@@ -165,9 +151,6 @@ type discoveryState struct {
 	// Keys a file source holds, listed once per root when a key miss needs to
 	// name the vocabulary the caller guessed at.
 	fileSourceKeys map[string][]string
-	// crossSourceEvidenceSupplied keeps the one-shot fetch of source cards from
-	// repeating if the ids ever stop registering.
-	crossSourceEvidenceSupplied bool
 	// systemRootDiscoverySupplied keeps the one-shot fetch of a system root's
 	// help contract from repeating; a run that cannot proceed from the supplied
 	// card must fail loudly on the normal refusal instead.
@@ -315,7 +298,6 @@ func newDiscoveryState(instruction string) *discoveryState {
 		instruction:          strings.TrimSpace(instruction),
 		catalogIDs:           map[string]bool{},
 		catalogKinds:         map[string]bool{},
-		detailKinds:          map[string]bool{},
 		tablesDetailed:       map[string]bool{},
 		tablesValidated:      map[string]bool{},
 		workflowsDetailed:    map[string]bool{},
@@ -925,9 +907,8 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 		// A query whose every root is a gj_* system surface targets a contract
 		// that is fixed and known, so the demanded detail is deterministic: the
 		// run needs the system root's own help card, and which card that is
-		// does not depend on anything the model knows. Supply it once, the way
-		// security and mutation evidence are supplied — a reactive episode gave
-		// up after two of these refusals and reported "no unseen events found"
+		// does not depend on anything the model knows. Supply it once — a
+		// reactive episode gave up after two of these refusals and reported "no unseen events found"
 		// over an inbox it never read.
 		if supplied, ok := r.supplySystemRootDiscovery(ctx, query, args); ok {
 			// A mutation stopped here must throw, not return. The model's
@@ -965,25 +946,6 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 			details["candidate_ids"] = known
 		}
 		r.state.addViolation("raw_graphql_discovery_required", err.Error(), "execute_graphql", true, details)
-		action := r.state.startAction("model", "execute_graphql", args)
-		r.state.finishAction(action, "execute_graphql", args, nil, err)
-		return nil, err
-	}
-	if missing := r.state.missingDistilledSourceDetails(); len(missing) != 0 {
-		// The ids are already known, so the round trip buys nothing and costs a step:
-		// this guard blocked 8 of 24 cross-source episodes on the frozen suite while 9
-		// of them spent all eight steps. Supplying the cards is the same treatment
-		// mutation-shape evidence already gets, and the requirement is still met by
-		// content the catalog actually returned rather than by the asking.
-		if out, ok := r.supplyCrossSourceEvidence(ctx, missing, args); ok {
-			r.state.noteInterceptedWrite(query, "the write was intercepted so cross-source evidence could be supplied, and was not retried")
-			_ = out
-			return nil, fmt.Errorf("this operation did NOT execute. GraphJin loaded the selected source details (%s) into this run's evidence. Re-execute the exact same call now; it will be permitted to run", strings.Join(missing, ", "))
-		}
-		r.state.noteInterceptedWrite(query, "the write was refused pending cross-source evidence and was not successfully retried")
-		err := fmt.Errorf("this operation did NOT execute: inspect every source selected by the distiller first — query_catalog({ids:[\"%s\"]}) — then re-execute it", strings.Join(missing, `","`))
-		details := map[string]any{"sources": missing}
-		r.state.addViolation("cross_source_detail_required", err.Error(), "execute_graphql", true, details)
 		action := r.state.startAction("model", "execute_graphql", args)
 		r.state.finishAction(action, "execute_graphql", args, nil, err)
 		return nil, err
@@ -1084,8 +1046,8 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 			// A watch's subscription is a string inside the mutation, so any filter
 			// forces nested quotes. In benchmark generation 2028.1, 53 of 72 watch
 			// mutations left them unescaped, which breaks the mutation's own parse and
-			// surfaced downstream as a confusing mutation_evidence_required rather
-			// than a quoting fault. Name it here, and point at the variable form that
+			// surfaced downstream as a confusing evidence refusal rather than a
+			// quoting fault. Name it here, and point at the variable form that
 			// removes the nesting entirely.
 			if malformedWatchSubscriptionString(query) {
 				repaired, repairable := repairWatchSubscriptionString(query)
@@ -1112,68 +1074,6 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 					return nil, err
 				}
 			}
-			for _, root := range watchSubscriptionRoots(query, args) {
-				roots = appendUniqueString(roots, root)
-			}
-		}
-		if missing := r.state.missingMutationEvidence(roots); len(missing) != 0 {
-			// Both the requirement and its safe discharge are known in Go: the exact
-			// catalog ids are resolvable, so supply the detail once instead of asking
-			// the model to fetch it. Same reasoning as history_read_required — naming
-			// the lookup and hoping a weak model performs it turns a deterministic
-			// prerequisite into a retry loop, which is what held DeepORG watch
-			// creation at 0/4 while the recovery correctly named the table id.
-			//
-			// The guard's purpose survives: a mutation must be authored from real
-			// column evidence, and that evidence is now in hand. It is supplied at
-			// most once per run so a genuinely unknown target still fails loudly.
-			// Scoped to gj_watch for the FIRST refusal on purpose: ordinary
-			// mutation targets are served well by one pass through the repair
-			// ladder — 14 of 21 episodes that hit this guard recovered after a
-			// single refusal. But a model that re-sends the same blocked write is
-			// not going to start following the repair on attempt three: the
-			// episodes where this guard fired more than once passed 2/7, and the
-			// two that hit it eight times were total losses. So the refusal
-			// stands as the teaching moment exactly once per target set; a repeat
-			// violation for tables already refused gets the evidence supplied,
-			// the same escape watch creation has always had. Unresolvable targets
-			// still fail loudly inside supplyMutationEvidence.
-			// Both watch roots. missingMutationEvidence demands evidence for
-			// gj_watch and gj_watch_event identically, and systemRootHelpIDs
-			// documents both, but this escape matched only gj_watch by exact
-			// name — so the acknowledge/clear half of every reactive task hit the
-			// refusal with no discharge whenever the run had already spent its
-			// one system-root contract supply elsewhere. Measured across a paired
-			// benchmark run: the guard demanded gj_watch_event 329 times against
-			// gj_watch's 132, refused 15 episodes and discharged only 4, and 12
-			// of the 15 failed outright.
-			if containsStringFold(roots, systemRootWatch) ||
-				containsStringFold(roots, systemRootWatchEvent) ||
-				r.state.previouslyRefusedMutationEvidence(missing) {
-				r.state.noteInterceptedWrite(query, "the write was intercepted pending mutation-shape evidence and was not successfully retried")
-				if _, ok := r.supplyMutationEvidence(ctx, missing); ok {
-					// Throw, not return: the executor's straight-line code
-					// cannot react to a value. The evidence is in this run's
-					// state either way, so the retry is one exception away.
-					err := fmt.Errorf("this write did NOT execute. GraphJin loaded the catalog detail for %s into this run's evidence (columns: %s). Re-execute the mutation now, corrected if any of its fields are not in that list", strings.Join(missing, ", "), r.suppliedColumnSummary(ctx, missing))
-					action := r.state.startAction("model", "execute_graphql", args)
-					r.state.finishAction(action, "execute_graphql", args, nil, err)
-					return nil, err
-				}
-			}
-			r.state.noteInterceptedWrite(query, "the write was refused pending mutation-shape evidence and was not successfully retried")
-			// The exact catalog ids beat a generic search in every measured
-			// run, so the exception carries them verbatim.
-			exact := ""
-			if ids := stringSliceArg(mapValue(r.state.mutationEvidenceNext(missing)["args"]), "ids"); len(ids) != 0 {
-				exact = fmt.Sprintf(" — run query_catalog({ids:[\"%s\"]}) for the exact detail", strings.Join(ids, `","`))
-			}
-			err := fmt.Errorf("this write did NOT execute: gather mutation-shape evidence for %s first%s, then re-execute the mutation", strings.Join(missing, ", "), exact)
-			details := map[string]any{"tables": missing}
-			r.state.addViolation("mutation_evidence_required", err.Error(), "execute_graphql", true, details)
-			action := r.state.startAction("model", "execute_graphql", args)
-			r.state.finishAction(action, "execute_graphql", args, nil, err)
-			return nil, err
 		}
 		if requiresWorkflowDetail(roots) && !r.state.hasWorkflowDetailEvidence() {
 			r.state.noteInterceptedWrite(query, "the workflow execution was refused pending workflow detail and was not successfully retried")
@@ -1307,8 +1207,8 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 				out = attachWatchQueryRepair(out, ids, watchSubscriptionRoots(query, args), watchSubscriptionText(query, args))
 			} else {
 				out = attachExecutionRecovery(out, r.state, query)
-				out = r.attachUnknownColumnRecovery(ctx, out, query)
 			}
+			out = r.attachUnknownColumnRecovery(ctx, out, query, args)
 			// A write that reached the engine and failed left the database
 			// unchanged. The record matters at finalization: a run whose only
 			// writes failed cannot report the work as done.
@@ -1699,7 +1599,6 @@ func (s *discoveryState) recordDetailEvidence(ids []string, out any) {
 		if kind == "" {
 			continue
 		}
-		s.detailKinds[kind] = true
 		switch kind {
 		case "table":
 			if table := strings.ToLower(stringFromMap(card, "table_name")); table != "" {
@@ -1809,11 +1708,10 @@ func (s *discoveryState) recordNext(out any) {
 func (s *discoveryState) recordValidation(args map[string]any, out any) {
 	m := mapValue(out)
 	if table := strings.ToLower(stringArg(args, "table")); table != "" {
-		// The validation attempt itself is mutation-shape evidence: the model
-		// learned the table's columns and operators even when valid=false. A
-		// PARSE error is the exception — the compiler never ran, so nothing
-		// about the table was learned, and counting it as evidence let a
-		// garbled clause discharge the mutation-shape prerequisite.
+		// The validation attempt itself counts as reading the table: the model
+		// learned its columns and operators even when valid=false. A PARSE
+		// error is the exception — the compiler never ran, so nothing about
+		// the table was learned.
 		if stringFromMap(m, "validated_by") != "parser" || m["valid"] != false {
 			s.tablesValidated[table] = true
 		}
@@ -2257,10 +2155,6 @@ func (s *discoveryState) pendingRecoverableCatalogArgs() map[string]any {
 	}
 	var next map[string]any
 	switch violation.Code {
-	case "cross_source_detail_required":
-		next = catalogRepairNext(map[string]any{"ids": stringListFromDetails(violation.Details, "sources")}, "Inspect every source selected by the distiller.")
-	case "mutation_evidence_required":
-		next = s.mutationEvidenceNext(stringListFromDetails(violation.Details, "tables"))
 	case "workflow_detail_required":
 		next = s.workflowEvidenceNext()
 	default:
@@ -2279,7 +2173,7 @@ func (s *discoveryState) primaryRecoverableExecutionViolation() (protocolViolati
 	}
 	var fallback protocolViolation
 	hasFallback := false
-	for _, code := range []string{"cross_source_detail_required", "mutation_evidence_required", "workflow_detail_required"} {
+	for _, code := range []string{"workflow_detail_required"} {
 		for _, violation := range s.violations {
 			if violation.Blocking && violation.Code == code {
 				if s.recoverableExecutionEvidenceMissing(violation) {
@@ -2297,10 +2191,6 @@ func (s *discoveryState) primaryRecoverableExecutionViolation() (protocolViolati
 
 func (s *discoveryState) recoverableExecutionEvidenceMissing(violation protocolViolation) bool {
 	switch violation.Code {
-	case "cross_source_detail_required":
-		return len(s.missingDistilledSourceDetails()) != 0
-	case "mutation_evidence_required":
-		return len(s.missingMutationEvidence(stringListFromDetails(violation.Details, "tables"))) != 0
 	case "workflow_detail_required":
 		return !s.hasWorkflowDetailEvidence()
 	default:
@@ -2318,122 +2208,6 @@ func (s *discoveryState) hasCatalogEvidence() bool {
 // GraphQL and makes that provenance visible in the final protocol evidence.
 func (s *discoveryState) hasCatalogDetailEvidence() bool {
 	return s != nil && len(s.catalogDetails) != 0
-}
-
-// missingMutationEvidence returns the mutation root fields that lack
-// mutation-shape evidence in this run. A target table is covered when its table
-// card detail was inspected by id, it was passed through validate_where_clause,
-// or a mutation_pattern detail was inspected AND the table surfaced in any
-// catalog result. Watch roots require help:watches or their exact capability
-// detail; other gj_* roots are governed by their dedicated gates. An
-// unparseable mutation (no roots) demands generic shape evidence.
-func (s *discoveryState) missingMutationEvidence(roots []string) []string {
-	if len(roots) == 0 {
-		if s.detailKinds["mutation_pattern"] || len(s.tablesDetailed) != 0 || len(s.tablesValidated) != 0 {
-			return nil
-		}
-		return []string{"mutation target"}
-	}
-	var missing []string
-	for _, root := range roots {
-		root = strings.ToLower(strings.TrimSpace(root))
-		if root == "" {
-			continue
-		}
-		if root == systemRootWatch || root == systemRootWatchEvent {
-			if !s.hasWatchMutationEvidence(root) {
-				missing = appendUniqueString(missing, root)
-			}
-			continue
-		}
-		if strings.HasPrefix(root, "gj_") {
-			continue
-		}
-		// A Hasura-dialect root (update_x, insert_x_by_pk) used to additionally
-		// demand help:mutations, because the engine rejected that syntax and
-		// the model had to learn GraphJin's. Core now lowers and executes it,
-		// so the demand is friction in front of a write that works: resolve the
-		// root to its table and require exactly what any other write requires.
-		table, _ := s.mutationTargetTable(root)
-		if s.tablesDetailed[table] || s.tablesValidated[table] {
-			continue
-		}
-		if s.detailKinds["mutation_pattern"] && s.tableSeenInCatalog(table) {
-			continue
-		}
-		// Report the table the write actually targets. Naming the dialect root
-		// sent the model looking for a catalog card called
-		// update_support_tickets_by_pk, which does not exist.
-		missing = appendUniqueString(missing, table)
-	}
-	return missing
-}
-
-func (s *discoveryState) hasCatalogDetailID(id string) bool {
-	id = strings.ToLower(strings.TrimSpace(id))
-	for _, detailID := range s.catalogDetails {
-		if strings.EqualFold(strings.TrimSpace(detailID), id) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *discoveryState) recordDistilledSourceIDs(value any) {
-	if s == nil {
-		return
-	}
-	var visit func(any)
-	visit = func(current any) {
-		switch typed := normalizeValue(current).(type) {
-		case map[string]any:
-			if id := strings.TrimSpace(stringFromMap(typed, "id")); strings.HasPrefix(strings.ToLower(id), "source:") {
-				s.distilledSourceIDs = appendUniqueString(s.distilledSourceIDs, id)
-			}
-			for _, child := range typed {
-				visit(child)
-			}
-		case []any:
-			for _, child := range typed {
-				visit(child)
-			}
-		}
-	}
-	visit(value)
-	sort.Strings(s.distilledSourceIDs)
-}
-
-func (s *discoveryState) missingDistilledSourceDetails() []string {
-	if s == nil || len(s.distilledSourceIDs) < 2 {
-		return nil
-	}
-	missing := make([]string, 0, len(s.distilledSourceIDs))
-	for _, id := range s.distilledSourceIDs {
-		// The distiller may select a section — source:<name>:capabilities — but the
-		// catalog serves cards, and a card detail lookup returns its sections. So
-		// inspecting the card satisfies the section: demanding the section id
-		// verbatim left the requirement unmeetable by either the model or the
-		// supply, and the guard refused 8 of 24 cross-source episodes on ids nobody
-		// could fetch.
-		if !s.hasCatalogDetailID(id) && !s.hasCatalogDetailID(sourceCardID(id)) {
-			missing = append(missing, id)
-		}
-	}
-	return missing
-}
-
-// sourceCardID maps a distilled source detail id onto the card that serves it:
-// source:<name>:<section> -> source:<name>. Ids of other shapes pass through.
-func sourceCardID(id string) string {
-	trimmed := strings.TrimSpace(id)
-	if !strings.HasPrefix(strings.ToLower(trimmed), "source:") {
-		return trimmed
-	}
-	rest := trimmed[len("source:"):]
-	if index := strings.Index(rest, ":"); index > 0 {
-		return trimmed[:len("source:")+index]
-	}
-	return trimmed
 }
 
 // mutationTargetTable maps common Hasura-style mutation roots back to a table
@@ -2459,31 +2233,6 @@ func (s *discoveryState) mutationTargetTable(root string) (string, bool) {
 	return root, false
 }
 
-func (s *discoveryState) hasWatchMutationEvidence(root string) bool {
-	if s == nil {
-		return false
-	}
-	root = strings.ToLower(strings.TrimSpace(root))
-	for _, id := range s.catalogDetails {
-		lower := strings.ToLower(strings.TrimSpace(id))
-		if lower == "help:watches" || lower == root || strings.HasSuffix(lower, ":"+root) || strings.Contains(lower, ":"+root+".") {
-			return true
-		}
-	}
-	return false
-}
-
-// tableSeenInCatalog reports whether any catalog result in this run surfaced a
-// table:<...> card whose id suffix matches the table name.
-func (s *discoveryState) tableSeenInCatalog(table string) bool {
-	for id := range s.catalogIDs {
-		if tableNameFromCatalogID(id) == table {
-			return true
-		}
-	}
-	return false
-}
-
 func requiresWorkflowDetail(roots []string) bool {
 	for _, root := range roots {
 		if strings.EqualFold(strings.TrimSpace(root), systemRootWorkflowExec) {
@@ -2495,48 +2244,6 @@ func requiresWorkflowDetail(roots []string) bool {
 
 func (s *discoveryState) hasWorkflowDetailEvidence() bool {
 	return s != nil && len(s.workflowsDetailed) != 0
-}
-
-func (s *discoveryState) mutationEvidenceNext(tables []string) map[string]any {
-	ids := make([]any, 0, len(tables))
-	unresolved := make([]string, 0, len(tables))
-	for _, table := range tables {
-		if table == systemRootWatch || table == systemRootWatchEvent {
-			ids = append(ids, "help:watches")
-			continue
-		}
-		// The dialect docs used to be added here for a Hasura-spelled root,
-		// because the engine rejected that syntax. Core lowers and executes it
-		// now, so the repair names only the evidence the write actually needs.
-		target, _ := s.mutationTargetTable(table)
-		// An unresolved target must not discard the ids that did resolve. A weak
-		// model handed a bare "enumerate visible tables" directive obeys it
-		// literally, gets a list, and retries the same rejected mutation: a list
-		// is not the detail lookup this guard requires. Name every id we can and
-		// enumerate only for what is genuinely unknown.
-		if id := s.catalogIDForTable(target); id != "" {
-			ids = append(ids, id)
-			continue
-		}
-		unresolved = appendUniqueString(unresolved, target)
-	}
-	if len(ids) == 0 {
-		if len(unresolved) != 0 {
-			return catalogRepairNext(
-				map[string]any{"kind": "table", "limit": 20},
-				fmt.Sprintf("No catalog id is known for %s. Enumerate visible tables, select the exact mutation target, then inspect that table card by id — a table list alone does not satisfy this requirement.", strings.Join(unresolved, ", ")),
-			)
-		}
-		return catalogRepairNext(
-			map[string]any{"kind": "mutation_pattern", "limit": 20},
-			"Inspect a mutation pattern or the exact target table detail before retrying the write.",
-		)
-	}
-	reason := "Inspect the exact target table detail by id and author the mutation only from its returned column and mutation-shape evidence."
-	if len(unresolved) != 0 {
-		reason += fmt.Sprintf(" No catalog id is known for %s yet: enumerate visible tables to locate it, then inspect it by id as well.", strings.Join(unresolved, ", "))
-	}
-	return catalogRepairNext(map[string]any{"ids": ids}, reason)
 }
 
 func (s *discoveryState) catalogIDForTable(table string) string {
@@ -2572,34 +2279,6 @@ func (s *discoveryState) workflowEvidenceNext() map[string]any {
 		map[string]any{"kind": "workflow", "limit": 20},
 		"Enumerate visible workflows, choose the exact workflow, and inspect its detail row before retrying execution.",
 	)
-}
-
-// previouslyRefusedMutationEvidence reports whether every table in missing was
-// already the subject of a mutation_evidence_required refusal this run. The
-// first refusal is the teaching moment; a repeat for the same targets marks a
-// model that is re-sending the blocked write instead of following the repair.
-func (s *discoveryState) previouslyRefusedMutationEvidence(missing []string) bool {
-	if s == nil || len(missing) == 0 {
-		return false
-	}
-	refused := map[string]bool{}
-	for _, violation := range s.violations {
-		if violation.Code != "mutation_evidence_required" {
-			continue
-		}
-		for _, table := range stringListFromDetails(violation.Details, "tables") {
-			refused[strings.ToLower(strings.TrimSpace(table))] = true
-		}
-	}
-	if len(refused) == 0 {
-		return false
-	}
-	for _, table := range missing {
-		if !refused[strings.ToLower(strings.TrimSpace(table))] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *discoveryState) addViolation(code, message, tool string, blocking bool, details map[string]any) {
@@ -2674,7 +2353,7 @@ func (s *discoveryState) resolveSuccessfulExecutionViolations() {
 	for i := range s.violations {
 		violation := &s.violations[i]
 		switch violation.Code {
-		case "raw_graphql_catalog_required", "raw_graphql_discovery_required", "cross_source_detail_required", "mutation_evidence_required", "workflow_detail_required",
+		case "raw_graphql_catalog_required", "raw_graphql_discovery_required", "workflow_detail_required",
 			// Both of these intercept one call and hand back what it needs to
 			// proceed. Leaving them out of this list made them terminal: the run
 			// could satisfy the guard, execute correctly, and still be forced to
@@ -4120,113 +3799,6 @@ func truncateString(value string, max int) string {
 	return value[:max-3] + "..."
 }
 
-// supplyCrossSourceEvidence fetches the source cards a cross-source operation
-// requires and returns them once, rather than spending an actor step asking for ids
-// the run already holds. It only counts evidence the catalog actually returned, so
-// a stale id cannot satisfy the guard it was meant to enforce.
-func (r *protocolRuntime) supplyCrossSourceEvidence(ctx context.Context, missing []string, queryArgs map[string]any) (any, bool) {
-	if r == nil || r.state == nil || r.state.crossSourceEvidenceSupplied || len(missing) == 0 {
-		return nil, false
-	}
-	// Fetch cards, not sections: a section id like source:x:capabilities returns no
-	// card of its own, and asking for it verbatim is why this supply fired zero
-	// times in its first measured run.
-	ids := make([]any, 0, len(missing))
-	seen := map[string]bool{}
-	for _, id := range missing {
-		card := sourceCardID(id)
-		if card == "" || seen[card] {
-			continue
-		}
-		seen[card] = true
-		ids = append(ids, card)
-	}
-	if len(ids) == 0 {
-		return nil, false
-	}
-	args := map[string]any{"ids": ids}
-	r.addNamespace(args)
-	out, err := r.base.QueryCatalog(ctx, args)
-	if err != nil || len(catalogCards(out)) == 0 {
-		return nil, false
-	}
-	r.state.recordCatalog(args, out, false)
-	if len(r.state.missingDistilledSourceDetails()) != 0 {
-		// The catalog answered without the cards this guard tracks. Report rather
-		// than let the cross-source operation through — and leave the attempt
-		// unspent, so a run where the catalog recovers can still be helped. A spent
-		// flag on a failed attempt is the one-shot mistake this file has now made
-		// four times.
-		return nil, false
-	}
-	r.state.crossSourceEvidenceSupplied = true
-	result := map[string]any{
-		"graphjin_protocol": "cross_source_evidence_supplied",
-		"message":           "GraphJin fetched the source details this cross-source operation requires. Author the query from the returned source cards, then execute it.",
-		"cards":             normalizeValue(mapValue(normalizeValue(out))["cards"]),
-		"sources":           missing,
-		"next":              "Re-execute the cross-source query now that every selected source has been inspected.",
-	}
-	action := r.state.startAction("model", "execute_graphql", queryArgs)
-	r.state.finishAction(action, "execute_graphql", queryArgs, result, nil)
-	return result, true
-}
-
-// supplyMutationEvidence discharges a missing mutation-shape prerequisite by
-// fetching the target tables' catalog detail itself and returning it to the model,
-// rather than naming the lookup and hoping the model performs it.
-//
-// It applies once per target table, and only when every missing target resolves to
-// a known catalog id: a genuinely unknown or invented target still fails loudly
-// through the ordinary rejection so the model must locate it. A single run-wide
-// flag meant a run needing evidence for a second table never got it — the same
-// one-shot mistake corrected twice elsewhere in this file.
-func (r *protocolRuntime) supplyMutationEvidence(ctx context.Context, missing []string) (any, bool) {
-	if r == nil || r.state == nil || len(missing) == 0 {
-		return nil, false
-	}
-	for _, table := range missing {
-		if r.state.mutationEvidenceSuppliedFor[strings.ToLower(strings.TrimSpace(table))] {
-			return nil, false
-		}
-	}
-	ids := make([]any, 0, len(missing))
-	for _, table := range missing {
-		target, _ := r.state.mutationTargetTable(table)
-		id := r.state.catalogIDForTable(target)
-		if id == "" {
-			return nil, false
-		}
-		ids = append(ids, id)
-	}
-	args := map[string]any{"ids": ids}
-	r.addNamespace(args)
-	out, err := r.base.QueryCatalog(ctx, args)
-	if err != nil {
-		return nil, false
-	}
-	// Only count evidence the catalog actually returned, so a stale id cannot
-	// satisfy the guard it was meant to enforce.
-	if len(catalogCards(out)) == 0 {
-		return nil, false
-	}
-	if r.state.mutationEvidenceSuppliedFor == nil {
-		r.state.mutationEvidenceSuppliedFor = map[string]bool{}
-	}
-	for _, table := range missing {
-		r.state.mutationEvidenceSuppliedFor[strings.ToLower(strings.TrimSpace(table))] = true
-	}
-	r.state.mutationEvidenceSupplied = true
-	r.state.recordCatalog(args, out, false)
-	return map[string]any{
-		"graphjin_protocol": "mutation_shape_evidence_supplied",
-		"message":           "GraphJin fetched the mutation-shape evidence this write requires. Author the mutation only from the returned column and mutation-shape evidence below, then execute it.",
-		"cards":             normalizeValue(mapValue(normalizeValue(out))["cards"]),
-		"tables":            missing,
-		"next":              "Re-author the mutation from these returned columns and execute it once.",
-	}, true
-}
-
 // watchCursorShape returns the corrected cursor-backed subscription shape when a
 // watch probe rejected the query for missing cursor pagination. It substitutes
 // the watch's real root so the model does not have to translate a template.
@@ -4484,22 +4056,6 @@ func (r *protocolRuntime) supplySystemRootDiscovery(ctx context.Context, query s
 	action := r.state.startAction("model", "execute_graphql", queryArgs)
 	r.state.finishAction(action, "execute_graphql", queryArgs, result, nil)
 	return result, true
-}
-
-// suppliedColumnSummary renders the column names of just-supplied mutation
-// targets for an exception message — the one channel a straight-line executor
-// program is guaranteed to read.
-func (r *protocolRuntime) suppliedColumnSummary(ctx context.Context, tables []string) string {
-	parts := make([]string, 0, len(tables))
-	for _, table := range tables {
-		if columns := r.observedColumnNames(ctx, table); len(columns) != 0 {
-			parts = append(parts, table+": "+strings.Join(columns, ", "))
-		}
-	}
-	if len(parts) == 0 {
-		return "see this run's catalog evidence"
-	}
-	return strings.Join(parts, "; ")
 }
 
 // firstExecutionErrorMessage lifts the first errors[].message from a built

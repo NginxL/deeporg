@@ -151,9 +151,9 @@ func TestOwedOperationNamesARepairOrAWriteAndNothingElse(t *testing.T) {
 		t.Fatal("each read is answered once for one repair owed")
 	}
 	s.pendingFailedQueryKey = ""
-	s.addViolation("mutation_evidence_required", "this write did NOT execute: gather mutation-shape evidence for gj_watch_event first",
-		"execute_graphql", true, map[string]any{"tables": []any{"gj_watch_event"}})
-	if owed := s.owedOperation(); !strings.HasPrefix(owed, "retry:mutation_evidence_required:") {
+	s.addViolation("workflow_detail_required", "this workflow execution did NOT run: inspect the chosen workflow detail by id first",
+		"execute_graphql", true, map[string]any{"root": systemRootWorkflowExec})
+	if owed := s.owedOperation(); !strings.HasPrefix(owed, "retry:workflow_detail_required:") {
 		t.Fatalf("owed = %q, want the refused write", owed)
 	}
 	if !s.replayWhileOwed("q") {

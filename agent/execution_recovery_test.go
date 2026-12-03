@@ -68,7 +68,6 @@ func TestExecutionRecoveryNamesRealColumnsOnUnknownColumn(t *testing.T) {
 		runtime := newProtocolRuntime(base, "Record payment DEEPORG-PAY-002.", "", 8, profile, nil, CatalogSearchFeatures{})
 		runtime.state.seedOK = true
 		runtime.state.modelDiscoveryAction = true
-		runtime.state.mutationEvidenceSupplied = true
 		runtime.state.tablesDetailed["payments"] = true
 		runtime.state.catalogDetails = []string{"table:app:main.payments"}
 
@@ -130,7 +129,6 @@ func TestExecutionRecoveryNamesMissingRequiredValue(t *testing.T) {
 		runtime := newProtocolRuntime(base, "Record payment DEEPORG-PAY-002.", "", 8, profile, nil, CatalogSearchFeatures{})
 		runtime.state.seedOK = true
 		runtime.state.modelDiscoveryAction = true
-		runtime.state.mutationEvidenceSupplied = true
 		runtime.state.tablesDetailed["payments"] = true
 		runtime.state.catalogDetails = []string{"table:app:main.payments"}
 
@@ -181,6 +179,42 @@ func TestExecutionRecoveryGivesAReadTheColumnsNotAGuess(t *testing.T) {
 	for _, guess := range []string{"exactly as given", "repaired_query", "amount_cents } }"} {
 		if strings.Contains(text, guess) {
 			t.Fatalf("a read was handed a guessed rewrite (%q): %v", guess, text)
+		}
+	}
+}
+
+// A watch whose subscription names a column its table lacks used to be told
+// only to inspect the watch contract and catalog ids, while a failed write got
+// the table's real columns. The column the watch got wrong lives in the
+// embedded subscription, so the columns named are that table's, never
+// gj_watch's own.
+func TestFailedWatchNamesItsSubscriptionTablesColumns(t *testing.T) {
+	for _, errorMessage := range []string{
+		`gj_watch subscription probe failed: field 'created_at' is not a column or a function`,
+		`gj_watch subscription probe failed: column: 'payments.created_at' not found`,
+	} {
+		base := &paymentsColumnRuntime{errorMessage: errorMessage}
+		runtime := newProtocolRuntime(base, "Watch for new payments.", "", 8, profileWithRoleAndRoots("user", systemRootWatch), nil, CatalogSearchFeatures{})
+		runtime.state.seedOK = true
+		runtime.state.modelDiscoveryAction = true
+		runtime.state.catalogIDs["help:watches"] = true
+		runtime.state.catalogIDs["table:app:main.payments"] = true
+		runtime.state.catalogDetails = []string{"help:watches", "table:app:main.payments"}
+
+		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
+			"query": `mutation { gj_watch(insert: {name: "new_payments", query: "subscription($cursor: Cursor) { payments(first: 25, after: $cursor) { id created_at } payments_cursor }"}) { id } }`,
+		})
+		if err == nil {
+			t.Fatalf("%q: the failed watch must throw", errorMessage)
+		}
+		text := err.Error()
+		for _, want := range []string{`"created_at" does not exist on payments`, "amount_cents, reference, recorded_at"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%q: missing %q: %v", errorMessage, want, text)
+			}
+		}
+		if ids := runtime.state.pendingFailedCatalogIDs; !containsString(ids, "help:watches") {
+			t.Fatalf("%q: the watch repair ids must survive: %v", errorMessage, ids)
 		}
 	}
 }

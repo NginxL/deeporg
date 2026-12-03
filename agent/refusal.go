@@ -76,9 +76,7 @@ func refusalPriority(code string) int {
 		return 100
 	case "catalog_seed_failed", "catalog_seed_required":
 		return 90
-	case "cross_source_detail_required":
-		return 75
-	case "workflow_detail_required", "mutation_evidence_required":
+	case "workflow_detail_required":
 		return 70
 	case "raw_graphql_discovery_required":
 		// A concrete rejected execute_graphql call is more actionable than the
@@ -125,47 +123,6 @@ func unblockStepsForViolation(s *discoveryState, v protocolViolation) []unblockS
 	switch v.Code {
 	case "mutation_execution_failed":
 		return []unblockStepSpec{catalogSearchStep("target table columns", "Re-author the write from the table's real column names, execute it, and report success only after it lands.")}
-	case "mutation_evidence_required":
-		tables := stringListFromDetails(v.Details, "tables")
-		if len(tables) == 0 {
-			return []unblockStepSpec{catalogSearchStep("mutation patterns and target table shape", "Find the mutation pattern and target table detail before executing a mutation.")}
-		}
-		// The in-run repair names exact catalog ids via mutationEvidenceNext;
-		// the refusal used to offer a weaker full-text search for the same
-		// prerequisite. Surface the same exact-id step, with the searches kept
-		// as the fallback when no state is available to resolve ids.
-		if s != nil {
-			next := s.mutationEvidenceNext(tables)
-			tool, _ := next["recommended_tool"].(string)
-			nextArgs, _ := next["args"].(map[string]any)
-			reason, _ := next["reason"].(string)
-			if tool != "" && len(nextArgs) != 0 {
-				if reason == "" {
-					reason = "Gather the named mutation-shape evidence before executing the write."
-				}
-				return []unblockStepSpec{{step: UnblockStep{Tool: tool, Args: nextArgs, Reason: reason}}}
-			}
-		}
-		steps := make([]unblockStepSpec, 0, len(tables))
-		for _, table := range tables {
-			steps = append(steps, catalogSearchStep(
-				fmt.Sprintf("mutation pattern table %s", table),
-				fmt.Sprintf("Gather mutation-shape evidence for %s before executing the write.", table),
-			))
-		}
-		return steps
-	case "cross_source_detail_required":
-		ids := stringListFromDetails(v.Details, "sources")
-		if len(ids) == 0 {
-			return catalogDiscoverySteps(s)
-		}
-		return []unblockStepSpec{{
-			step: UnblockStep{
-				Tool:   toolQueryCatalog,
-				Args:   map[string]any{"ids": ids},
-				Reason: "Inspect every source selected by the distiller before authoring the cross-source operation.",
-			},
-		}}
 	case "workflow_detail_required":
 		return []unblockStepSpec{{
 			step: UnblockStep{
@@ -266,10 +223,6 @@ func lawfulAlternativeForViolation(v protocolViolation) string {
 		return "Authenticate with the required verified identity, or ask an authorized operator to run the action; catalog discovery will not satisfy this policy."
 	case "access_unauthorized", "access_blocked", "capability_disabled", "capability-disabled":
 		return "Choose an allowed GraphJin action or ask an administrator to change the policy; retrying the same blocked action will not succeed."
-	case "mutation_evidence_required":
-		return "Use catalog detail and validation evidence before executing the write."
-	case "cross_source_detail_required":
-		return "Inspect every source selected by the distiller, then re-author the operation using only those exact source details."
 	case "workflow_detail_required":
 		return "Inspect the selected workflow detail by id, then execute it through the governed workflow-execution root."
 	case "mutation_execution_failed":

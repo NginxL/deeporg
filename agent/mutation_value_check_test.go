@@ -154,7 +154,6 @@ func TestObservedValueNoticeRefusesAnIdenticalRetry(t *testing.T) {
 	runtime, base := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
 	args := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed"}) { id status } }`}
@@ -221,7 +220,6 @@ func TestObservedValueListOnlyMismatchStillLandsOnThirdAttempt(t *testing.T) {
 	runtime, base := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
 	args := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "xx"}) { id status } }`}
@@ -328,7 +326,6 @@ func TestObservedValueNoticeNamesTheValues(t *testing.T) {
 	runtime, _ := ticketValueRuntime(t)
 	runtime.state.seedOK = true
 	runtime.state.modelDiscoveryAction = true
-	runtime.state.mutationEvidenceSupplied = true
 	runtime.state.tablesDetailed["support_tickets"] = true
 	runtime.state.catalogDetails = []string{"table:app:main.support_tickets"}
 	args := map[string]any{"query": `mutation { support_tickets(where: {id: {eq: 2}}, update: {status: "closed"}) { id status } }`}

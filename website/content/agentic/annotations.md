@@ -120,7 +120,7 @@ not inject notes into every card.
 
 If the addressed card was dropped, an exact detail lookup returns a
 `stale_annotation_target` card with the surviving notes marked `stale: true`.
-That is historical context only; it does not recreate mutation evidence.
+That is historical context only.
 
 When semantic catalog search is enabled, each approved annotation is embedded
 as a separate account-filtered document that lifts its target card. DeepORG

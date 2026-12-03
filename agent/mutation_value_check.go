@@ -544,7 +544,7 @@ var unknownColumnErrorPatterns = []columnErrorPattern{
 // a query to "execute exactly as given" turned a wrong guess into an
 // instruction, and across 3,729 benchmark episodes (2026-12-02) no rewrite of
 // this kind ever fired; the model picks the column from the list.
-func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out any, query string) any {
+func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out any, query string, args map[string]any) any {
 	if r == nil || !executionFailed(out) {
 		return out
 	}
@@ -568,29 +568,27 @@ func (r *protocolRuntime) attachUnknownColumnRecovery(ctx context.Context, out a
 	if column == "" {
 		return out
 	}
-	if table == "" {
-		for _, root := range append(MutationRootFields(query), QueryRootFields(query)...) {
-			// The bool reports a Hasura-style remapping, not existence; a plain
-			// root comes back as itself. A root that names no real table simply
-			// yields no observed columns below, which bails the same way.
-			if target, _ := r.state.mutationTargetTable(root); target != "" {
-				table = target
-				break
-			}
+	var columns []string
+	if table != "" {
+		columns = r.observedColumnNames(ctx, table)
+	} else {
+		candidates := append(MutationRootFields(query), QueryRootFields(query)...)
+		if isWatchDefinitionMutation(query) {
+			// A watch's unknown column lives in its embedded subscription, so the
+			// table that owns it is a subscription root, never gj_watch itself.
+			candidates = watchSubscriptionRoots(query, args)
 		}
-	}
-	if table == "" {
-		return out
-	}
-	columns := r.observedColumnNames(ctx, table)
-	if len(columns) == 0 && !missing && isWatchDefinitionMutation(query) {
-		// A watch mutation's unknown column lives in its embedded subscription,
-		// so the table that owns it is the subscription's root, not gj_watch.
-		for _, root := range watchSubscriptionRoots(query, nil) {
-			if inner := r.observedColumnNames(ctx, root); len(inner) != 0 {
-				table, columns = root, inner
-				break
+		for _, root := range candidates {
+			// The bool reports a Hasura-style remapping, not existence; a plain
+			// root comes back as itself, and one that names no real table yields
+			// no observed columns.
+			target, _ := r.state.mutationTargetTable(root)
+			found := r.observedColumnNames(ctx, target)
+			if len(found) == 0 || (!missing && containsStringFold(found, column)) {
+				continue
 			}
+			table, columns = target, found
+			break
 		}
 	}
 	if len(columns) == 0 {
