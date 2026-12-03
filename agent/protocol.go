@@ -74,10 +74,6 @@ type discoveryState struct {
 	helpTopics        []string
 	catalogSearches   []map[string]any
 	catalogDetails    []string
-	// interceptedWriteQuery is the write held back pending evidence, kept so a
-	// later rejection can name it rather than leaving the model to guess which
-	// call it should be retrying.
-	interceptedWriteQuery string
 	// lastCatalogDetail retains the most recent successful exact detail result
 	// for the runtime-only distiller -> executor handoff. It is never rendered
 	// into a prompt or accepted as authorization by itself.
@@ -362,17 +358,6 @@ func (r *protocolRuntime) QueryCatalog(ctx context.Context, args map[string]any)
 		r.state.coverageSearchUsed = true
 	}
 	r.addNamespace(args)
-	// A recoverable execution guard already selected the exact missing catalog
-	// evidence. Weak models sometimes respond by issuing another broad catalog
-	// search instead of following recovery.next, then repeat that search until
-	// the actor budget is exhausted. Keep the actor loop unchanged, but route
-	// the next catalog call through the narrow protocol-derived continuation.
-	protocolRepair := false
-	if repairArgs := r.state.pendingRecoverableCatalogArgs(); len(repairArgs) != 0 {
-		args = repairArgs
-		r.addNamespace(args)
-		protocolRepair = true
-	}
 	// Catalog seed results are authoritative enough to correct an invented
 	// watch capability id to the exact help row. This is a deterministic
 	// did-you-mean repair, not a new hidden discovery call.
@@ -380,10 +365,6 @@ func (r *protocolRuntime) QueryCatalog(ctx context.Context, args map[string]any)
 	searchRequest := isCatalogSearchRequest(args)
 	detailIDs := detailIDsFromArgs(args)
 	requestKey := stringify(normalizeValue(args))
-	if protocolRepair {
-		r.state.emptyDetailStreak = 0
-		delete(r.state.catalogRequestKeys, requestKey)
-	}
 	if searchRequest && r.state.emptySearchStreak > 0 {
 		r.state.emptySearchStreak++
 		// Thrown: the lookup is being rejected, not answered, and a rejected
@@ -1074,19 +1055,6 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 					return nil, err
 				}
 			}
-		}
-		if requiresWorkflowDetail(roots) && !r.state.hasWorkflowDetailEvidence() {
-			r.state.noteInterceptedWrite(query, "the workflow execution was refused pending workflow detail and was not successfully retried")
-			exact := ""
-			if ids := stringSliceArg(mapValue(r.state.workflowEvidenceNext()["args"]), "ids"); len(ids) != 0 {
-				exact = fmt.Sprintf(" — run query_catalog({ids:[\"%s\"]}) for the exact detail", strings.Join(ids, `","`))
-			}
-			err := fmt.Errorf("this workflow execution did NOT run: inspect the chosen workflow detail by id first%s, then re-execute it through %s", exact, systemRootWorkflowExec)
-			details := map[string]any{"root": systemRootWorkflowExec}
-			r.state.addViolation("workflow_detail_required", err.Error(), "execute_graphql", true, details)
-			action := r.state.startAction("model", "execute_graphql", args)
-			r.state.finishAction(action, "execute_graphql", args, nil, err)
-			return nil, err
 		}
 	}
 	queryKey := executionQueryKey(args)
@@ -1830,8 +1798,8 @@ func normalizeGraphQLIdentity(query string) string {
 
 // owedOperation names the one operation a run still owes before it may
 // finish, when that operation is something other than a better version of
-// the read in hand: the repair of a query that failed, or a write that was
-// refused pending evidence. It is "" when nothing is owed or when what is
+// the read in hand: the repair of a query that failed. It is "" when nothing
+// is owed or when what is
 // owed is the database-side computation of an answer, which a repeat of the
 // same read is a wrong attempt at.
 func (s *discoveryState) owedOperation() string {
@@ -1840,9 +1808,6 @@ func (s *discoveryState) owedOperation() string {
 	}
 	if s.pendingFailedQueryKey != "" {
 		return "repair:" + s.pendingFailedQueryKey
-	}
-	if violation, ok := s.primaryRecoverableExecutionViolation(); ok {
-		return "retry:" + violation.Code + ":" + s.interceptedWriteQuery
 	}
 	return ""
 }
@@ -2040,9 +2005,6 @@ func (s *discoveryState) pendingRequiredFinalization() string {
 	if s.pendingFailedQueryKey != "" {
 		return "execution_repair_required: the first GraphQL execution failed. Read errors[].extensions.graphjin_repair and result.recovery, then execute one distinct repaired query before finalizing; an identical retry is rejected."
 	}
-	if message := s.pendingRecoverableExecution(); message != "" {
-		return message
-	}
 	return s.pendingDatabaseComputation()
 }
 
@@ -2092,110 +2054,7 @@ func (s *discoveryState) pendingRequiredFinalizationContinuation() string {
 		s.pendingFailedCatalogIDs = nil
 		return `const evidence = await query_catalog(` + stringify(map[string]any{"ids": ids}) + `); console.log(evidence);`
 	}
-	if s.pendingDatabaseComputation() != "" {
-		return ""
-	}
-	return s.pendingRecoverableExecutionContinuation()
-}
-
-func (s *discoveryState) pendingRecoverableExecution() string {
-	violation, ok := s.primaryRecoverableExecutionViolation()
-	if !ok {
-		return ""
-	}
-	if s.recoverableExecutionEvidenceMissing(violation) {
-		// Name the lookup inline. This requirement is delivered as a thrown
-		// exception, so "follow errors[].extensions.graphjin_repair.next"
-		// pointed at a payload that does not exist on the throw path — the
-		// caller was told to read a field it could not see, and had nothing to
-		// act on. Recorded runs deadlocked here: the write asked for evidence,
-		// the caller re-ran its read to comply, that read was refused for not
-		// satisfying this requirement, and it repeated the same read up to
-		// eight times before the step budget ended the run.
-		exact := ""
-		if args := s.pendingRecoverableCatalogArgs(); len(args) != 0 {
-			if ids := stringSliceArg(args, "ids"); len(ids) != 0 {
-				exact = fmt.Sprintf(" Run query_catalog({ids:[\"%s\"]}) now", strings.Join(ids, `","`))
-			}
-		}
-		if exact == "" {
-			exact = " Run the catalog lookup named by the rejected write"
-		}
-		return "execution_evidence_required: the attempted GraphQL operation is missing required same-run evidence." + exact +
-			", then re-author and execute the operation. Re-running an earlier read does not satisfy this requirement."
-	}
-	// Name the write. The evidence stage above already names the exact lookup,
-	// for the same reason: the caller is holding both a read and a write, and
-	// "the rejected GraphQL operation" resolved to the read in recorded runs —
-	// of 15 episodes that reached this requirement the dominant shape was the
-	// model re-sending its READ up to six times while the write it was told to
-	// retry went unmentioned.
-	retry := "execution_retry_required: the required evidence is now present, but the rejected GraphQL operation has not been retried successfully. Re-author it from the returned detail and execute it before finalizing."
-	if s.interceptedWriteQuery != "" && !s.mutationSucceeded {
-		retry += " The operation is this mutation, not any earlier read: " + s.interceptedWriteQuery
-	}
-	return retry
-}
-
-func (s *discoveryState) pendingRecoverableExecutionContinuation() string {
-	args := s.pendingRecoverableCatalogArgs()
-	if len(args) == 0 {
-		return ""
-	}
-	return `const evidence = await query_catalog(` + stringify(normalizeValue(args)) + `); console.log(evidence);`
-}
-
-// pendingRecoverableCatalogArgs returns the exact catalog lookup selected by a
-// recoverable execution guard. Both the finalization continuation and the next
-// explicit query_catalog call use this single source of truth.
-func (s *discoveryState) pendingRecoverableCatalogArgs() map[string]any {
-	violation, ok := s.primaryRecoverableExecutionViolation()
-	if !ok || !s.recoverableExecutionEvidenceMissing(violation) {
-		return nil
-	}
-	var next map[string]any
-	switch violation.Code {
-	case "workflow_detail_required":
-		next = s.workflowEvidenceNext()
-	default:
-		return nil
-	}
-	args := mapValue(next["args"])
-	if stringFromMap(next, "recommended_tool") != toolQueryCatalog || len(args) == 0 {
-		return nil
-	}
-	return cloneAnyMap(args)
-}
-
-func (s *discoveryState) primaryRecoverableExecutionViolation() (protocolViolation, bool) {
-	if s == nil {
-		return protocolViolation{}, false
-	}
-	var fallback protocolViolation
-	hasFallback := false
-	for _, code := range []string{"workflow_detail_required"} {
-		for _, violation := range s.violations {
-			if violation.Blocking && violation.Code == code {
-				if s.recoverableExecutionEvidenceMissing(violation) {
-					return violation, true
-				}
-				if !hasFallback {
-					fallback = violation
-					hasFallback = true
-				}
-			}
-		}
-	}
-	return fallback, hasFallback
-}
-
-func (s *discoveryState) recoverableExecutionEvidenceMissing(violation protocolViolation) bool {
-	switch violation.Code {
-	case "workflow_detail_required":
-		return !s.hasWorkflowDetailEvidence()
-	default:
-		return false
-	}
+	return ""
 }
 
 func (s *discoveryState) hasCatalogEvidence() bool {
@@ -2233,19 +2092,6 @@ func (s *discoveryState) mutationTargetTable(root string) (string, bool) {
 	return root, false
 }
 
-func requiresWorkflowDetail(roots []string) bool {
-	for _, root := range roots {
-		if strings.EqualFold(strings.TrimSpace(root), systemRootWorkflowExec) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *discoveryState) hasWorkflowDetailEvidence() bool {
-	return s != nil && len(s.workflowsDetailed) != 0
-}
-
 func (s *discoveryState) catalogIDForTable(table string) string {
 	table = strings.ToLower(strings.TrimSpace(table))
 	best := ""
@@ -2255,30 +2101,6 @@ func (s *discoveryState) catalogIDForTable(table string) string {
 		}
 	}
 	return best
-}
-
-func (s *discoveryState) workflowEvidenceNext() map[string]any {
-	workflowIDs := make([]string, 0)
-	for id := range s.catalogIDs {
-		if strings.HasPrefix(strings.ToLower(id), "workflow:") {
-			workflowIDs = append(workflowIDs, id)
-		}
-	}
-	if len(workflowIDs) != 0 {
-		sort.Strings(workflowIDs)
-		ids := make([]any, len(workflowIDs))
-		for i := range workflowIDs {
-			ids[i] = workflowIDs[i]
-		}
-		return catalogRepairNext(
-			map[string]any{"ids": ids},
-			"Inspect the discovered workflow detail by id before retrying workflow execution.",
-		)
-	}
-	return catalogRepairNext(
-		map[string]any{"kind": "workflow", "limit": 20},
-		"Enumerate visible workflows, choose the exact workflow, and inspect its detail row before retrying execution.",
-	)
 }
 
 func (s *discoveryState) addViolation(code, message, tool string, blocking bool, details map[string]any) {
@@ -2353,7 +2175,7 @@ func (s *discoveryState) resolveSuccessfulExecutionViolations() {
 	for i := range s.violations {
 		violation := &s.violations[i]
 		switch violation.Code {
-		case "raw_graphql_catalog_required", "raw_graphql_discovery_required", "workflow_detail_required",
+		case "raw_graphql_catalog_required", "raw_graphql_discovery_required",
 			// Both of these intercept one call and hand back what it needs to
 			// proceed. Leaving them out of this list made them terminal: the run
 			// could satisfy the guard, execute correctly, and still be forced to
@@ -3110,11 +2932,6 @@ func (s *discoveryState) noteInterceptedWrite(query, reason string) {
 	s.mutationAttempted = true
 	if !s.mutationSucceeded {
 		s.lastMutationFailure = reason
-		// Keep the write itself, not just that one was intercepted. A model
-		// whose write is held pending evidence reliably goes back to re-running
-		// the read that found the row — and the cached-execution guard then
-		// rejects that repeat without ever mentioning the write still waiting.
-		s.interceptedWriteQuery = strings.TrimSpace(query)
 	}
 }
 

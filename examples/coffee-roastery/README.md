@@ -269,7 +269,7 @@ For stricter open-ended protocol checks, run:
 examples/coffee-roastery/scripts/smoke.sh --agent-eval
 ```
 
-The eval mode checks that the agent discovers catalog evidence, inspects saved-query and workflow details before execution, never answers from evidence-less raw GraphQL, returns machine-actionable refusals when blocked, actually creates watches, surfaces `watch_events_unseen` notices, and enforces role-gated control-plane access. Skill telemetry is diagnostic and is not used as a smoke-test authorization oracle.
+The eval mode checks that the agent discovers catalog evidence, never answers from evidence-less raw GraphQL, holds an unread raw write for approval instead of running it, returns machine-actionable refusals when blocked, actually creates watches, surfaces `watch_events_unseen` notices, and enforces role-gated control-plane access. Skill telemetry is diagnostic and is not used as a smoke-test authorization oracle.
 
 The provider-free 60-case skill corpus runs in normal Go tests:
 

@@ -612,7 +612,7 @@ func (s *graphjinService) resolveWorkflowForContext(ctx context.Context, name st
 	}
 	wf, ok := s.workflowByName(name, s.workflowTimeoutSeconds())
 	if !ok {
-		return core.CatalogWorkflow{}, "", false, fmt.Errorf("workflow not found: %s", name)
+		return core.CatalogWorkflow{}, "", false, s.workflowNotFound(ctx, name)
 	}
 	src, err := s.fs.Get(wf.Path)
 	if err != nil {
@@ -847,4 +847,30 @@ func artifactFSKey(path string) string {
 		path = "/" + path
 	}
 	return path
+}
+
+// workflowNotFoundListLimit caps how many names a not-found error lists.
+const workflowNotFoundListLimit = 25
+
+// workflowNotFound answers a name that resolves to nothing with the workflows
+// this caller can run. The agent used to be held until it had read a workflow
+// card before running one; that hold never fired in 4,407 benchmark episodes,
+// and a bare "workflow not found" left a mistyped or invented name with no
+// way forward.
+func (s *graphjinService) workflowNotFound(ctx context.Context, name string) error {
+	workflows, err := s.catalogWorkflowsForContext(ctx)
+	if err != nil || len(workflows) == 0 {
+		return fmt.Errorf("workflow not found: %s", name)
+	}
+	names := make([]string, 0, len(workflows))
+	for _, wf := range workflows {
+		names = append(names, wf.Name)
+	}
+	sort.Strings(names)
+	more := ""
+	if len(names) > workflowNotFoundListLimit {
+		more = fmt.Sprintf(" and %d more", len(names)-workflowNotFoundListLimit)
+		names = names[:workflowNotFoundListLimit]
+	}
+	return fmt.Errorf("workflow not found: %s; the workflows you can run are: %s%s", name, strings.Join(names, ", "), more)
 }

@@ -111,7 +111,7 @@ The agent is caller-aware. From the request's identity it derives a capability p
 
 There is no lexical router, embedding search, skill catalog, search callback, or skill-discovery turn. Global read-only posture removes every write guide. Workflow, watch, and admin guides are included only when their roots are visible; admin guides also require the admin role. Multi-domain requests can use more than one preloaded guide.
 
-Skills only shape the guidance the model sees. **They never grant access.** DeepORG core roles and row-level security remain authoritative, and protocol preflight enforces mutation shape, security/runtime evidence, and workflow detail before execution. Ax's `used(...)` primitive supplies self-reported usage telemetry; it cannot change authorization.
+Skills only shape the guidance the model sees. **They never grant access.** DeepORG core roles and row-level security decide what the agent can read and change. Ax's `used(...)` primitive supplies self-reported usage telemetry; it cannot change authorization.
 
 For standing requests, the watch skills apply the two-axis decision in [Choosing Watches, Flows, and Workflows](/agentic/watch-automation/): deterministic versus semantic/noisy, and notification versus an explicitly requested action. The agent may propose an action watch, but a protocol guard prevents it from creating/changing and approving that autonomous action in the same run.
 
@@ -151,7 +151,7 @@ The REST endpoint streams progress when called with `Accept: text/event-stream`:
 
 ## Structured refusals
 
-A `blocked` response is machine-actionable, not prose. It carries a `refusal` object: a stable `code` (`access_unauthorized`, `capability_disabled`, `workflow_detail_required`, ...), the `blocked_action`, evidence-backed `because` reasons, ordered `unblock` steps (each names a tool and args, filtered to the caller's visible capabilities so nothing hidden leaks), a `lawful_alternative` for when unblocking is impossible, and the `policy_final` / `retryable` pair. A calling agent should execute the unblock steps and retry only when `retryable` is true; `policy_final` means stop and escalate to an operator. The contract is discoverable at runtime with `query_catalog(id: "help:refusals")`.
+A `blocked` response is machine-actionable, not prose. It carries a `refusal` object: a stable `code` (`access_unauthorized`, `capability_disabled`, `artifact_kind_locked`, ...), the `blocked_action`, evidence-backed `because` reasons, ordered `unblock` steps (each names a tool and args, filtered to the caller's visible capabilities so nothing hidden leaks), a `lawful_alternative` for when unblocking is impossible, and the `policy_final` / `retryable` pair. A calling agent should execute the unblock steps and retry only when `retryable` is true; `policy_final` means stop and escalate to an operator. The contract is discoverable at runtime with `query_catalog(id: "help:refusals")`.
 
 ## Autonomy, notifications and budgets
 

@@ -138,7 +138,7 @@ func TestARepeatedReadIsAnsweredOnceForEachRepairOwed(t *testing.T) {
 // computation of the answer owed, a repeat is not answered here: the first is
 // the ordinary replay that ends the run, and the second is a wrong attempt at
 // what is owed (TestCachedExecutionRecoveryKeepsPendingRequirement).
-func TestOwedOperationNamesARepairOrAWriteAndNothingElse(t *testing.T) {
+func TestOwedOperationNamesARepairAndNothingElse(t *testing.T) {
 	s := newDiscoveryState("How many invoices are there?")
 	if s.owedOperation() != "" || s.replayWhileOwed("q") {
 		t.Fatal("with nothing owed no read is answered as a repeat")
@@ -151,13 +151,8 @@ func TestOwedOperationNamesARepairOrAWriteAndNothingElse(t *testing.T) {
 		t.Fatal("each read is answered once for one repair owed")
 	}
 	s.pendingFailedQueryKey = ""
-	s.addViolation("workflow_detail_required", "this workflow execution did NOT run: inspect the chosen workflow detail by id first",
-		"execute_graphql", true, map[string]any{"root": systemRootWorkflowExec})
-	if owed := s.owedOperation(); !strings.HasPrefix(owed, "retry:workflow_detail_required:") {
-		t.Fatalf("owed = %q, want the refused write", owed)
-	}
-	if !s.replayWhileOwed("q") {
-		t.Fatal("a read is answered while a refused write is owed")
+	if s.owedOperation() != "" {
+		t.Fatalf("owed = %q after the repair, want nothing", s.owedOperation())
 	}
 }
 

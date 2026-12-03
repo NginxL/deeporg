@@ -530,39 +530,6 @@ func TestNoUsedSkillsLeavesTelemetryEmpty(t *testing.T) {
 	}
 }
 
-func TestExecuteGraphQLRequiresWorkflowDetailBeforeWorkflowExecution(t *testing.T) {
-	program := &fakeProgram{output: map[string]ax.Value{"status": StatusAnswered, "answer": "done"}}
-	rt := &fakeRuntime{}
-	runner := newAgent(Config{TimeoutSeconds: 5}, rt,
-		WithClientFactory(func(Config) (ax.AIClient, error) { return fakeClient{}, nil }),
-		WithProgramFactory(func(_ string, options map[string]ax.Value) Program {
-			program.options = options
-			program.onForward = func(p *fakeProgram) {
-				callProgramTool(t, p, toolQueryCatalog, map[string]ax.Value{"id": "help:security"})
-				_, _ = callProgramToolError(p, toolExecuteGraphQL, map[string]ax.Value{
-					"query": `mutation { gj_workflow_execution(insert: {name: "daily_roast"}) { id } }`,
-				})
-			}
-			return program
-		}),
-	)
-	resp, err := runner.Run(context.Background(), Request{
-		Instruction:  "run daily roast",
-		Capabilities: profileWithRoleAndRoots("user", systemRootWorkflowExec),
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if resp.Status != StatusBlocked || !responseHasProtocolError(resp, "workflow_detail_required") {
-		t.Fatalf("response = %+v, want workflow_detail_required", resp)
-	}
-	for _, call := range rt.calls {
-		if call == toolExecuteGraphQL {
-			t.Fatal("workflow execution reached the runtime without detail evidence")
-		}
-	}
-}
-
 func TestExecuteGraphQLAllowsWorkflowExecutionAfterDetail(t *testing.T) {
 	program := &fakeProgram{output: map[string]ax.Value{"status": StatusAnswered, "answer": "done"}}
 	rt := &fakeRuntime{}

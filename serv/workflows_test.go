@@ -430,3 +430,30 @@ function main() {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// A name that resolves to no workflow is answered with the ones the caller
+// can run, so a mistyped or invented name has a way forward.
+func TestRunNamedWorkflow_UnknownNameListsTheRealOnes(t *testing.T) {
+	mem := afero.NewMemMapFs()
+	if err := mem.MkdirAll("/workflows", 0o755); err != nil {
+		t.Fatalf("mkdir workflows: %v", err)
+	}
+	for _, name := range []string{"sla_breach_check", "dunning_retry_check"} {
+		if err := afero.WriteFile(mem, "/workflows/"+name+".js", []byte(`function main() { return { ok: true }; }`), 0o644); err != nil {
+			t.Fatalf("write workflow: %v", err)
+		}
+	}
+	s := &graphjinService{
+		fs:   newAferoFS(mem, "/"),
+		conf: &Config{Serv: Serv{MCP: MCPConfig{AllowWorkflowExecution: true}}},
+	}
+
+	_, err := s.runNamedWorkflow(context.Background(), "sla_breaches", map[string]any{}, nil)
+	if err == nil {
+		t.Fatal("an unknown workflow name must fail")
+	}
+	want := "workflow not found: sla_breaches; the workflows you can run are: dunning_retry_check, sla_breach_check"
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}

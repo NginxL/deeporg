@@ -277,14 +277,6 @@ func (s *graphJinCodeSession) Execute(code string, options map[string]ax.Value) 
 			protocolCode, publicMessage := pendingFinalProtocol(message)
 			if s.pendingContinuation != nil {
 				if continuation := strings.TrimSpace(s.pendingContinuation()); continuation != "" {
-					if protocolCode == "execution_evidence_required" {
-						// Recoverable write/control-plane guards already know the exact
-						// catalog evidence still required. Run only that discovery now;
-						// because the code has no final(), Ax advances to another executor
-						// turn where the model can author from the returned detail.
-						s.handoffRead = true
-						return s.base.Execute(continuation, options)
-					}
 					return map[string]any{
 						"kind": "result",
 						"result": map[string]any{
@@ -357,8 +349,6 @@ func (s *graphJinCodeSession) refreshLastExecutionBinding(options map[string]ax.
 func pendingFinalProtocol(message string) (string, string) {
 	for _, item := range []struct{ prefix, code string }{
 		{"execution_repair_required:", "execution_repair_required"},
-		{"execution_evidence_required:", "execution_evidence_required"},
-		{"execution_retry_required:", "execution_retry_required"},
 		{"database_computation_required:", "database_computation_required"},
 	} {
 		if strings.HasPrefix(message, item.prefix) {

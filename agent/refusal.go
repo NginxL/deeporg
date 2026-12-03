@@ -76,8 +76,6 @@ func refusalPriority(code string) int {
 		return 100
 	case "catalog_seed_failed", "catalog_seed_required":
 		return 90
-	case "workflow_detail_required":
-		return 70
 	case "raw_graphql_discovery_required":
 		// A concrete rejected execute_graphql call is more actionable than the
 		// generic finalize-time observation that model discovery was absent.
@@ -123,14 +121,6 @@ func unblockStepsForViolation(s *discoveryState, v protocolViolation) []unblockS
 	switch v.Code {
 	case "mutation_execution_failed":
 		return []unblockStepSpec{catalogSearchStep("target table columns", "Re-author the write from the table's real column names, execute it, and report success only after it lands.")}
-	case "workflow_detail_required":
-		return []unblockStepSpec{{
-			step: UnblockStep{
-				Tool:   toolQueryCatalog,
-				Args:   map[string]any{"where": map[string]any{"kind": map[string]any{"eq": "workflow"}}, "limit": 10},
-				Reason: "Choose a workflow and inspect its detail row by id before executing it.",
-			},
-		}}
 	case "catalog_seed_failed", "catalog_seed_required", "model_discovery_required", "raw_graphql_catalog_required", "raw_graphql_discovery_required":
 		return catalogDiscoverySteps(s)
 	default:
@@ -223,8 +213,6 @@ func lawfulAlternativeForViolation(v protocolViolation) string {
 		return "Authenticate with the required verified identity, or ask an authorized operator to run the action; catalog discovery will not satisfy this policy."
 	case "access_unauthorized", "access_blocked", "capability_disabled", "capability-disabled":
 		return "Choose an allowed GraphJin action or ask an administrator to change the policy; retrying the same blocked action will not succeed."
-	case "workflow_detail_required":
-		return "Inspect the selected workflow detail by id, then execute it through the governed workflow-execution root."
 	case "mutation_execution_failed":
 		return "Re-author the write from the listed real columns, confirm it succeeds, and only then report the action as done."
 	case "ungrounded_answer_fields":

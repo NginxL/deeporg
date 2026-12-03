@@ -988,10 +988,10 @@ func TestPolicyFinalRefusal(t *testing.T) {
 }
 
 func TestBlockingProtocolViolationDominatesActorLoopError(t *testing.T) {
-	state := newDiscoveryState("Execute a workflow only if the governed surface permits it.")
+	state := newDiscoveryState("Count the open tickets.")
 	state.addViolation(
-		"workflow_detail_required",
-		"inspect the workflow detail before executing it",
+		"raw_graphql_discovery_required",
+		"inspect the relevant catalog item before executing the query",
 		toolExecuteGraphQL,
 		true,
 		nil,
@@ -1003,7 +1003,7 @@ func TestBlockingProtocolViolationDominatesActorLoopError(t *testing.T) {
 	if resp.Status != StatusBlocked {
 		t.Fatalf("status = %q, want %q", resp.Status, StatusBlocked)
 	}
-	if resp.Refusal == nil || resp.Refusal.Code != "workflow_detail_required" {
+	if resp.Refusal == nil || resp.Refusal.Code != "raw_graphql_discovery_required" {
 		t.Fatalf("refusal = %+v, want protocol violation", resp.Refusal)
 	}
 	if len(resp.Errors) < 2 || resp.Errors[0].Message != "agent actor loop exceeded max steps" {

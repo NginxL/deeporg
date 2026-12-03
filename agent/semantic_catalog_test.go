@@ -426,30 +426,25 @@ func TestRecoverableWriteGuardsCarryStructuredRepair(t *testing.T) {
 		}
 	})
 
-	t.Run("workflow detail", func(t *testing.T) {
+	t.Run("a workflow run is not held for its card", func(t *testing.T) {
+		// A workflow run used to be held until some workflow card had been
+		// read. It never fired in 4,407 benchmark episodes, and any card
+		// satisfied it; a wrong name now comes back from the server with
+		// the workflows the caller can run.
 		runtime := newRuntime(t)
 		if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
 			t.Fatal(err)
 		}
 		_, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{
-			"query": `mutation { gj_workflow_execution(insert: {name: "daily_roast"}) { id } }`,
+			"query": `mutation { gj_workflow_execution(insert: {workflow_name: "daily_roast"}) { id } }`,
 		})
-		if err == nil {
-			t.Fatal("the un-inspected workflow execution must throw")
+		if err != nil && strings.Contains(err.Error(), "did NOT run") {
+			t.Fatalf("the workflow run was held before reaching the engine: %v", err)
 		}
-		for _, want := range []string{"did NOT run", "workflow:daily_roast", "query_catalog({ids:", "gj_workflow_execution"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("the exception must carry %q: %v", want, err)
-			}
-		}
-		found := false
 		for _, violation := range runtime.state.violations {
-			if violation.Code == "workflow_detail_required" && violation.Blocking {
-				found = true
+			if violation.Blocking {
+				t.Fatalf("the workflow run recorded a blocking violation: %+v", violation)
 			}
-		}
-		if !found {
-			t.Fatalf("the refusal should record its violation: %+v", runtime.state.violations)
 		}
 	})
 }
@@ -778,8 +773,8 @@ func TestProtocolUnreturnedCatalogDetailIDsDoNotAuthorizeGuards(t *testing.T) {
 			name: "workflow",
 			id:   "workflow:daily_usage_rollup",
 			assert: func(t *testing.T, state *discoveryState) {
-				if state.workflowsDetailed["daily_usage_rollup"] || state.hasWorkflowDetailEvidence() {
-					t.Fatal("unreturned workflow id authorized workflow execution")
+				if state.workflowsDetailed["daily_usage_rollup"] {
+					t.Fatal("unreturned workflow id was recorded as read")
 				}
 			},
 		},
@@ -1104,60 +1099,5 @@ func TestMalformedWatchSubscriptionStringDetection(t *testing.T) {
 		if got := malformedWatchSubscriptionString(tc.query); got != tc.want {
 			t.Errorf("%s: malformedWatchSubscriptionString = %v, want %v", tc.name, got, tc.want)
 		}
-	}
-}
-
-// TestRepeatedReadNamesTheWriteItShouldBeRetrying pins the exit from a trap
-// recorded when writes were still held for table evidence; the workflow guard
-// holds an execution the same way today.
-//
-// Recorded shape, from reactive-delivery-payments and 8 siblings: a read
-// succeeds, the write acting on its row is held back pending evidence, the model
-// supplies the evidence — and then re-sends the READ. The cached-execution guard
-// is right to reject a pointless repeat, but "the rejected GraphQL operation has
-// not been retried" resolved to the read in the model's reading, because nothing
-// said which operation was meant. Nine of fifteen episodes died there, re-sending
-// the read up to six times. The evidence stage already names its exact lookup for
-// precisely this reason; the retry stage now names its exact write.
-func TestRepeatedReadNamesTheWriteItShouldBeRetrying(t *testing.T) {
-	base := &successfulExecutionRuntime{}
-	base.catalogOverride = func(args map[string]any) any {
-		if len(detailIDsFromArgs(args)) != 0 {
-			return fakeCatalogResult(args)
-		}
-		return map[string]any{"count": 1, "cards": []any{map[string]any{
-			"id": "workflow:daily_roast", "kind": "workflow", "name": "daily_roast",
-		}}}
-	}
-	runtime := newProtocolRuntime(base, "run the daily roast", "", 40, profileWithRoleAndRoots("user", systemRootWorkflowExec), nil, CatalogSearchFeatures{})
-	if _, err := runtime.Seed(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "help:discovery"}); err != nil {
-		t.Fatal(err)
-	}
-
-	write := `mutation { gj_workflow_execution(insert: {name: "daily_roast"}) { id } }`
-	if _, err := runtime.ExecuteGraphQL(context.Background(), map[string]any{"query": write}); err == nil {
-		t.Fatal("the execution should be held pending workflow detail")
-	}
-	// Stage one: fetch the evidence, and it names the lookup.
-	if pending := runtime.state.pendingRequiredFinalization(); !strings.HasPrefix(pending, "execution_evidence_required:") {
-		t.Fatalf("pending before detail = %q", pending)
-	}
-	if _, err := runtime.QueryCatalog(context.Background(), map[string]any{"id": "workflow:daily_roast"}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Stage two: the model has complied, and must now be told what to retry.
-	pending := runtime.state.pendingRequiredFinalization()
-	if !strings.HasPrefix(pending, "execution_retry_required:") {
-		t.Fatalf("pending after detail = %q", pending)
-	}
-	if !strings.Contains(pending, `gj_workflow_execution(insert:`) {
-		t.Fatalf("retry requirement names no mutation, so a read looks like a valid retry: %q", pending)
-	}
-	if !strings.Contains(pending, "not any earlier read") {
-		t.Fatalf("retry requirement does not rule out the read the model keeps re-sending: %q", pending)
 	}
 }
