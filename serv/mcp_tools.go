@@ -81,6 +81,12 @@ type ErrorInfo struct {
 	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
+// heldRunWriteRefusal answers a write made inside an agent run whose writes
+// wait for the user's approval, by code the run started (a workflow script)
+// rather than by the agent itself: only the agent's own writes can be held.
+const heldRunWriteRefusal = "this write did NOT run: it needs the user's approval, and a workflow the agent starts cannot ask for it. " +
+	"Make the change with execute_graphql instead, where it is held for the user's approval."
+
 // handleExecuteGraphQL executes a GraphQL query or mutation
 func (ms *mcpServer) handleExecuteGraphQL(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	ctx = ms.effectiveContext(ctx)
@@ -100,6 +106,9 @@ func (ms *mcpServer) handleExecuteGraphQL(ctx context.Context, req mcp.CallToolR
 	// Check if this is a mutation and if mutations are allowed
 	if isMutation(query) && !ms.service.conf.MCP.AllowMutations {
 		return mcp.NewToolResultError("mutations are not allowed. Enable allow_mutations in config."), nil
+	}
+	if isMutation(query) && gjagent.WritesHeld(ctx) {
+		return mcp.NewToolResultError(heldRunWriteRefusal), nil
 	}
 
 	// Convert variables map to JSON
@@ -182,13 +191,16 @@ func (ms *mcpServer) handleExecuteSavedQuery(ctx context.Context, req mcp.CallTo
 	}
 
 	ctx = ms.service.applyIdentityContext(ctx)
-	if !ms.service.conf.MCP.AllowMutations {
+	if held := gjagent.WritesHeld(ctx); held || !ms.service.conf.MCP.AllowMutations {
 		mutation, err := ms.service.savedQueryIsMutation(ctx, name, &rc)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if mutation {
+		if mutation && !ms.service.conf.MCP.AllowMutations {
 			return mcp.NewToolResultError("mutations are not allowed. Enable allow_mutations in config."), nil
+		}
+		if mutation {
+			return mcp.NewToolResultError(heldRunWriteRefusal), nil
 		}
 	}
 	res, err := ms.service.executeSavedQueryByName(ctx, name, varsJSON, &rc)

@@ -70,6 +70,23 @@ type WriteProposer interface {
 	ProposeWrite(ctx context.Context, args map[string]any) (dryRun any, approval *Approval, err error)
 }
 
+type writesHeldKey struct{}
+
+// WithWritesHeld marks ctx as part of an agent run whose data writes wait for
+// the user's approval. The agent holds the writes it sends itself; a write
+// made further down, such as by a workflow script the run started, cannot be
+// held, so the code that would run it refuses it instead.
+func WithWritesHeld(ctx context.Context) context.Context {
+	return context.WithValue(ctx, writesHeldKey{}, true)
+}
+
+// WritesHeld reports whether ctx belongs to an agent run whose data writes
+// wait for the user's approval.
+func WritesHeld(ctx context.Context) bool {
+	held, _ := ctx.Value(writesHeldKey{}).(bool)
+	return held
+}
+
 // ValidateWriteApproval rejects a write_approval setting outside the
 // vocabulary. Empty leaves the choice to the service.
 func ValidateWriteApproval(value string) error {

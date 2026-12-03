@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	gjagent "github.com/dosco/graphjin/agent/v3"
 	"github.com/dosco/graphjin/core/v3"
 	"github.com/spf13/afero"
 )
@@ -231,6 +232,29 @@ function main() {
 	_, err := svc.runNamedWorkflow(ctx, "blocked_saved_write", map[string]any{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "mutations are not allowed") {
 		t.Fatalf("workflow saved mutation gate error = %v", err)
+	}
+}
+
+// A saved mutation run by a workflow the agent started, while approvals are
+// required, is refused like an inline one: the agent cannot hold it.
+func TestAgentWorkflowSavedQueryMutationNeedsApproval(t *testing.T) {
+	svc := newArtifactOverlayTestService(t, nil)
+	svc.conf.MCP.AllowMutations = true
+	ctx := artifactUserCtx("user_1")
+	if _, err := svc.saveUserArtifact(ctx, artifactKindSavedQuery, "held_workflow_write", `mutation held_workflow_write { users(delete: true) { id } }`, map[string]any{"operation": "mutation"}); err != nil {
+		t.Fatalf("save mutation artifact: %v", err)
+	}
+	if err := svc.fs.Put("/workflows/held_saved_write.js", []byte(`
+function main() {
+  return gj.tools.executeSavedQuery({name: "held_workflow_write"});
+}
+`)); err != nil {
+		t.Fatalf("write workflow: %v", err)
+	}
+
+	_, err := svc.runNamedWorkflow(gjagent.WithWritesHeld(ctx), "held_saved_write", map[string]any{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "needs the user's approval") {
+		t.Fatalf("agent workflow saved mutation error = %v", err)
 	}
 }
 

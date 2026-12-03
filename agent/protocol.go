@@ -1140,7 +1140,13 @@ func (r *protocolRuntime) ExecuteGraphQL(ctx context.Context, args map[string]an
 		// as it would have, so every recovery below still applies.
 		out, approval, err = proposer.ProposeWrite(ctx, args)
 	} else {
-		out, err = r.base.ExecuteGraphQL(ctx, args)
+		execCtx := ctx
+		if r.writeApproval {
+			// What this execution starts, such as a workflow script, may try
+			// writes the run cannot hold; the mark makes that code refuse them.
+			execCtx = WithWritesHeld(ctx)
+		}
+		out, err = r.base.ExecuteGraphQL(execCtx, args)
 	}
 	if approval.Decided() {
 		// An autonomy rule ran the write at once: out is its real result, and

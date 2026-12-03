@@ -536,3 +536,38 @@ func TestUnattendedOutcomeNamesAutonomousChanges(t *testing.T) {
 		t.Fatalf("answer = %q", got.Answer)
 	}
 }
+
+// A workflow the agent starts runs its script under the agent's identity, and
+// the agent cannot hold the writes inside it for approval. With approvals
+// required, those writes are refused; outside an agent run the same workflow
+// still writes.
+func TestAgentStartedWorkflowCannotWriteWithoutApproval(t *testing.T) {
+	db, svc, _ := newApprovalService(t)
+	svc.conf.MCP.AllowRawQueries = true
+	if err := svc.fs.Put("/workflows/close_order.js", []byte(`
+function main(input) {
+  return gj.tools.executeGraphql({
+    query: "mutation { orders(where: { id: { eq: " + input.id + " } }, update: { status: \"closed\" }) { id status } }"
+  });
+}
+`)); err != nil {
+		t.Fatalf("write workflow: %v", err)
+	}
+	ctx := approvalUserCtx("user_1")
+
+	_, err := svc.runNamedWorkflow(gjagent.WithWritesHeld(ctx), "close_order", map[string]any{"id": 1}, nil)
+	if err == nil || !strings.Contains(err.Error(), "needs the user's approval") {
+		t.Fatalf("workflow write in an agent run with approvals required: err = %v", err)
+	}
+	if got := orderStatus(t, db, 1); got != "open" {
+		t.Fatalf("an agent-started workflow changed data without approval: status = %q", got)
+	}
+
+	// Outside an agent run the workflow is the caller's own action.
+	if _, err := svc.runNamedWorkflow(ctx, "close_order", map[string]any{"id": 2}, nil); err != nil {
+		t.Fatalf("workflow outside an agent run: %v", err)
+	}
+	if got := orderStatus(t, db, 2); got != "closed" {
+		t.Fatalf("workflow outside an agent run did not write: status = %q", got)
+	}
+}

@@ -292,3 +292,33 @@ func TestLeadQuestionsAfterAHeldWriteOnlyRead(t *testing.T) {
 		t.Fatalf("read-only flags = %v, want [false true]", readOnly)
 	}
 }
+
+// heldCtxRuntime records whether each execution's context says the run's
+// writes wait for approval.
+type heldCtxRuntime struct {
+	proposingRuntime
+	held []bool
+}
+
+func (r *heldCtxRuntime) ExecuteGraphQL(ctx context.Context, args map[string]any) (any, error) {
+	r.held = append(r.held, WritesHeld(ctx))
+	return r.proposingRuntime.ExecuteGraphQL(ctx, args)
+}
+
+// A workflow execution is not held, because only the workflow's script knows
+// what it writes. The run's context tells the code that runs the script that
+// approvals are required, so it refuses the writes it cannot hold.
+func TestWorkflowRunCarriesTheApprovalRequirement(t *testing.T) {
+	const runWorkflow = `mutation { gj_workflow_execution(insert: { workflow_name: "close_ticket" }) { id status } }`
+	for _, approvals := range []bool{true, false} {
+		base := &heldCtxRuntime{}
+		rt := writeReadyRuntime(base, approvals)
+		rt.state.capabilities.AllowedActions = append(rt.state.capabilities.AllowedActions, systemRootWorkflowExec+".insert")
+		if _, err := rt.ExecuteGraphQL(context.Background(), map[string]any{"query": runWorkflow}); err != nil {
+			t.Fatal(err)
+		}
+		if len(base.proposed) != 0 || len(base.held) != 1 || base.held[0] != approvals {
+			t.Fatalf("approvals=%v: proposed=%v held=%v", approvals, base.proposed, base.held)
+		}
+	}
+}
