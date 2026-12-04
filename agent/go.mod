@@ -3,7 +3,7 @@ module github.com/dosco/graphjin/agent/v3
 go 1.25.0
 
 require (
-	github.com/ax-llm/ax/packages/go v0.0.0-20261202012957-0c8ed516d72f
+	github.com/ax-llm/ax/packages/go v0.0.0-20261204081448-5783d5b60068
 	github.com/dop251/goja v0.0.0-20260219130522-0ba9a5494a59
 	github.com/dosco/graphjin/core/v3 v3.28.5
 	github.com/gofrs/flock v0.13.0
