@@ -296,13 +296,14 @@ func TestWatchSkillsTeachAllFourDecisionBranches(t *testing.T) {
 
 func TestWatchReadSkillUsesCanonicalEventAndAcknowledgementShapes(t *testing.T) {
 	for _, fragment := range []string{
-		"help:watches",
-		"gj_watch_event(where:",
+		"gj_watch { id name } gj_watch_event(where:",
+		"never filter gj_watch by an exact name",
+		"data.gj_watch_event.seen, not a list",
 		"data_json",
 		"not event_json or payload_json",
 		`eq: "<event_id>"`,
 		"update: { seen: true }",
-		"quote its exact string id",
+		"quoting its exact string id",
 	} {
 		if !strings.Contains(watchReadInstruction, fragment) {
 			t.Fatalf("watch read guidance missing %q", fragment)
@@ -329,7 +330,7 @@ func TestSkillsExposeEnforcedDiscoveryPrerequisites(t *testing.T) {
 		{
 			name:      "watch reads",
 			guidance:  watchReadInstruction,
-			fragments: []string{"help:watches", "exact shapes", "never invent table IDs"},
+			fragments: []string{"shapes here are complete", "never invent table IDs"},
 		},
 		{
 			name:      "watch writes",
