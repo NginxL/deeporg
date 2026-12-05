@@ -97,7 +97,7 @@ func TestAPIRootsClassifyAPIWrites(t *testing.T) {
 func TestMutationTargetCountQuery(t *testing.T) {
 	for query, want := range map[string]string{
 		`mutation { orders(where: { status: { eq: "open" } }, update: { status: "closed" }) { id } }`: `query { orders(where: { status: { eq: "open" } }) { count_id } }`,
-		`mutation close($s: String!) { orders(where: { status: { eq: $s } }, delete: true) { id } }`: `query($s: String!) { orders(where: { status: { eq: $s } }) { count_id } }`,
+		`mutation close($s: String!) { orders(where: { status: { eq: $s } }, delete: true) { id } }`:  `query($s: String!) { orders(where: { status: { eq: $s } }) { count_id } }`,
 	} {
 		got, ok := MutationTargetCountQuery(query)
 		if !ok || got != want {
