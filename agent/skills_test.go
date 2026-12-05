@@ -197,38 +197,16 @@ func TestSkillPayloadBudgets(t *testing.T) {
 		profile *CapabilityProfile
 		max     int
 	}{
-		// Budgets ratchet both ways. The current allowance includes the exact
-		// discovery prerequisites enforced by the write and cross-source guards.
-		// Keep modest headroom so any further prompt growth remains deliberate.
-		// +128: the column-arg aggregate aliasing clause in data_aggregation —
-		// the engine accepts count(column: id) and the alias keeps every
-		// aggregate detector and frozen method pattern matching.
-		// +128: data_aggregation's forward-looking clause (next, upcoming,
-		// soonest filter the date column from current_date on). Without it the
-		// data agent ordered by date asc, limit 1, and returned a past row for
-		// every such question, across tables (16 of 16 on flash-lite).
-		// +160: data_discovery's naming clause (select a row's name column,
-		// through the relationship for a foreign key). Without it the data
-		// agent answered "account ID 2": it selected only the columns that
-		// rank, and grounding then lets it state nothing else.
-		// +256: data_write's proposing clause (to propose a change, run its
-		// mutation; GraphJin holds it where writes need approval). The lead
-		// asks the data agent to "propose" a routine's change. Without the
-		// clause gpt-5.4-mini answered in prose or tried to write a proposal
-		// row, and held 0 of 6 plain duplicate changes; routines used to
-		// carry this sentence in their own prompt when they ran on the data
-		// agent.
-		{name: "normal user", profile: profileWithRoleAndRoots("user"), max: 3*1024 + 128 + 128 + 160 + 256},
-		// +192: watch_write's schedule clause (cron + IANA timezone, no query)
-		// so agents can create time-triggered watches.
-		// +416: watch_write's metric clause (schedule + query + metric
-		// threshold) so agents can watch aggregates, which have no cursor,
-		// and select metric_state so the answer states the current number.
-		// +192: the read-only agent routine delivery (kind "agent").
-		// +128: data_aggregation's forward-looking clause, as above.
-		// +160: data_discovery's naming clause, as above.
-		// +256: data_write's proposing clause, as above.
-		{name: "full admin", profile: profileWithRoleAndRoots("admin", allRoots...), max: 18*512 + 128 + 192 + 416 + 192 + 128 + 160 + 256},
+		// Budgets ratchet both ways. Keep modest headroom so any further
+		// prompt growth remains deliberate. Reset 2026-12-04 when the guides
+		// were cut to what a data agent can act on (normal user 3,508 bytes,
+		// full admin 8,024; watch_write 3.5 KB -> 1.3 KB): flow review and
+		// approval detail now lives only in help:watches, and pointers to
+		// things the data agent cannot reach (a gj_watch capability card, MCP
+		// resources, ask_graphjin_agent) are gone. The full set used to make
+		// the model hand unfinished work on ("Inspect ... then ...").
+		{name: "normal user", profile: profileWithRoleAndRoots("user"), max: 3*1024 + 512},
+		{name: "full admin", profile: profileWithRoleAndRoots("admin", allRoots...), max: 8*1024 + 256},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			definitions := allowedSkills(false, tc.profile)
@@ -280,40 +258,38 @@ func TestCapabilityCompletionInstructionBudgets(t *testing.T) {
 }
 
 func TestWatchSkillsTeachAllFourDecisionBranches(t *testing.T) {
-	// The merged watch_write guide must retain the behavioral contract formerly
-	// split across watch_write, watch_flow, and watch_delivery.
+	// watch_write teaches the trigger and delivery choices a data agent makes.
+	// Flow review and approval hashes live in help:watches, which the guide
+	// names and the watch mutation guard requires.
 	for _, fragment := range []string{
 		"deterministic",
-		"semantic",
-		"noisy",
+		"semantic judgment over a noisy stream",
+		"default_watch_triage",
 		"only asks to be told",
+		"notification request is not permission to act",
 		"explicitly asks GraphJin to act",
-		"notification request",
-		"is not permission to act",
-		"Deterministic action triggers",
-		"semantic or noisy action triggers",
+		"action_approval pending",
+		"Never create and approve an action in the same run",
 		"help:watches",
 		`delivery_json: { kind: "inbox", digest: { window: "1h" } }`,
+		`delivery_json: { kind: "agent", prompt: "<question>" }`,
+		"schedule:",
+		"metric:",
+		"metric_state.last_value",
 		"condition_js never executes",
-		"default_watch_triage",
-		"inline AxFlow Mermaid",
-		"create no flow artifact or flows/ file",
-		"Tool-free flows",
-		"notify/digest/discard",
-		"info/warn/critical",
-		"280 characters",
-		"delivery_json.digest.window for noise",
-		"Failure sends raw inbox notification, never workflow/webhook",
-		"Inspect a named workflow",
-		"flow_approval/action_approval pending",
-		"flow_review_json",
-		"successful preview of the current flow_hash",
-		"action_review_json",
-		"only that hash in a later run",
-		"Never create and approve an action in the same run",
 	} {
 		if !strings.Contains(watchWriteInstruction, fragment) {
 			t.Fatalf("watch lifecycle guidance missing %q", fragment)
+		}
+	}
+	// Pointers to things the data agent cannot reach confused it: it looked
+	// for a "gj_watch capability detail" card and an MCP resource it has no
+	// way to read, then handed the work on unfinished.
+	for _, skill := range builtinSkills {
+		for _, unreachable := range []string{"capability detail", "graphjin://", "ask_graphjin_agent", "system-capability rows"} {
+			if strings.Contains(skill.content, unreachable) {
+				t.Fatalf("%s names %q, which the data agent cannot reach", skill.id, unreachable)
+			}
 		}
 	}
 }
@@ -353,12 +329,12 @@ func TestSkillsExposeEnforcedDiscoveryPrerequisites(t *testing.T) {
 		{
 			name:      "watch reads",
 			guidance:  watchReadInstruction,
-			fragments: []string{"help:watches", "exact examples", "never invent table IDs"},
+			fragments: []string{"help:watches", "exact shapes", "never invent table IDs"},
 		},
 		{
 			name:      "watch writes",
 			guidance:  watchWriteInstruction,
-			fragments: []string{"help:watches", "exact catalog IDs"},
+			fragments: []string{"help:watches", "exact shapes"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
