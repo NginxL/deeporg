@@ -382,6 +382,7 @@ func (co *Compiler) compileArgLimit(sel *Select, arg graph.Arg) (err error) {
 		}
 		sel.Paging.Limit = int32(n)
 		sel.Paging.NoLimit = false
+		sel.Paging.LimitSet = true
 
 	case graph.NodeVar:
 		sel.Paging.LimitVar = node.Val

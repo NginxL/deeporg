@@ -357,6 +357,7 @@ type Paging struct {
 	CursorVar string // "cursor" or "<fieldname>_cursor" for named cursor pagination
 	Backward  bool   // true when the query uses last
 	NoLimit   bool
+	LimitSet  bool // the query gave the limit itself (limit, first or last)
 }
 
 type Cache struct {

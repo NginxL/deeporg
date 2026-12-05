@@ -66,3 +66,17 @@ func TestTruncatedRootsEmptyInputs(t *testing.T) {
 		t.Fatalf("non-list leaf flagged: %+v", got)
 	}
 }
+
+// An ordered list with a limit the query set itself is a top-N answer, not a
+// page: flagging it told the agent not to rank from the rows it ranked.
+func TestTruncatedRootsSkipsRequestedTopN(t *testing.T) {
+	res := limitedResult(
+		`{"invoices":[{"id":1,"amount_cents":610000}],"accounts":[{"id":1},{"id":2}]}`,
+		RootLimitInfo{FieldName: "invoices", Path: []string{"invoices"}, Limit: 1, TopN: true},
+		RootLimitInfo{FieldName: "accounts", Path: []string{"accounts"}, Limit: 2},
+	)
+	got := res.TruncatedRoots()
+	if len(got) != 1 || got[0].Path != "accounts" {
+		t.Fatalf("TruncatedRoots = %+v, want only the unordered default page", got)
+	}
+}

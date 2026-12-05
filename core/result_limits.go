@@ -27,6 +27,9 @@ type RootLimitInfo struct {
 	// select (global aggregates or grouped columns).
 	Aggregate bool
 	Singular  bool
+	// TopN is true when the query set both the limit and an order: the
+	// rows are the ones it asked for, not a page cut off by a default.
+	TopN bool
 }
 
 // TruncatedRootInfo reports a list in Data whose row count reached its
@@ -59,7 +62,11 @@ func (r *Result) TruncatedRoots() []TruncatedRootInfo {
 	}
 	var out []TruncatedRootInfo
 	for _, info := range r.rootLimits {
-		if info.NoLimit || info.Limit <= 0 || info.Singular || len(info.Path) == 0 {
+		// An ordered list with a limit the query set itself is a top-N
+		// answer ({ invoices(order_by: { amount: desc }, limit: 1) }), the
+		// ranking shape the agent is taught. Calling it truncated told the
+		// agent not to rank from it, and the reply then refused the answer.
+		if info.NoLimit || info.Limit <= 0 || info.Singular || info.TopN || len(info.Path) == 0 {
 			continue
 		}
 		if rows, found := maxListLen(data, info.Path, 0); found && rows >= int(info.Limit) {
@@ -165,6 +172,7 @@ func rootLimitInfoFromQCode(qc *qcode.QCode) []RootLimitInfo {
 				NoLimit:   sel.Paging.NoLimit,
 				Aggregate: sel.GlobalAgg || sel.GroupCols,
 				Singular:  sel.Singular,
+				TopN:      sel.Paging.LimitSet && len(sel.OrderBy) != 0,
 			})
 		}
 		for _, child := range sel.Children {
