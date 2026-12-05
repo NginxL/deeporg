@@ -393,13 +393,31 @@ func TestRunPassesOnlyCapabilityFilteredConstructorSkills(t *testing.T) {
 			if resp.Status != StatusAnswered {
 				t.Fatalf("status = %s, want answered: %+v", resp.Status, resp)
 			}
-			want := skillIDs(allowedSkills(tc.readOnly, tc.profile))
+			permitted := allowedSkills(tc.readOnly, tc.profile)
+			want := skillIDs(preloadedSkills(permitted))
 			if got := optionSkillIDs(t, captured["skills"]); !reflect.DeepEqual(got, want) {
 				t.Fatalf("constructor skills = %v, want %v", got, want)
 			}
-			for _, forbidden := range []string{"skillsCatalog", "skills_catalog", "onSkillsSearch", "on_skills_search", "skillsMode", "skills_mode"} {
-				if _, ok := captured[forbidden]; ok {
-					t.Fatalf("unexpected skill discovery option %q", forbidden)
+			onDemand := skillIDs(onDemandSkills(permitted))
+			catalog, _ := captured["skillsCatalog"].([]ax.Value)
+			var listed []string
+			for _, entry := range catalog {
+				listed = append(listed, stringFromMap(mapValue(entry), "id"))
+			}
+			if len(onDemand) == 0 {
+				listed = nil
+			}
+			if !reflect.DeepEqual(listed, onDemand) && !(len(listed) == 0 && len(onDemand) == 0) {
+				t.Fatalf("skills catalog = %v, want %v", listed, onDemand)
+			}
+			if len(onDemand) != 0 {
+				search, ok := captured["onSkillsSearch"].(ax.AxSkillsSearchFn)
+				if !ok {
+					t.Fatalf("onSkillsSearch type = %T, want ax.AxSkillsSearchFn", captured["onSkillsSearch"])
+				}
+				// A guide outside the caller's permissions never loads.
+				if got := search([]ax.Value{onDemand[0], "admin_write_not_permitted"}); len(got) != 1 {
+					t.Fatalf("skills search returned %d guides, want only the permitted one", len(got))
 				}
 			}
 			if _, ok := captured["onUsedSkills"].(ax.AxAgentObserverFn); !ok {
@@ -409,7 +427,7 @@ func TestRunPassesOnlyCapabilityFilteredConstructorSkills(t *testing.T) {
 	}
 }
 
-func TestWatchParaphrasesReceiveWatchWriteWithoutRouting(t *testing.T) {
+func TestWatchParaphrasesListWatchWriteWithoutRouting(t *testing.T) {
 	profile := profileWithRoleAndRoots("user", systemRootWatch)
 	for _, instruction := range []string{
 		"watch the roast telemetry",
@@ -433,12 +451,15 @@ func TestWatchParaphrasesReceiveWatchWriteWithoutRouting(t *testing.T) {
 			if _, err := runner.Run(context.Background(), Request{Instruction: instruction, Capabilities: profile}); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			ids := optionSkillIDs(t, captured["skills"])
-			if !containsString(ids, skillWatchWrite) {
-				t.Fatalf("watch_write not loaded for %q: %v", instruction, ids)
+			// No routing on the question: watch_write is listed for every
+			// watch-capable caller, and the model loads it when it needs it.
+			catalog, _ := captured["skillsCatalog"].([]ax.Value)
+			var listed []string
+			for _, entry := range catalog {
+				listed = append(listed, stringFromMap(mapValue(entry), "id"))
 			}
-			if _, ok := captured["skillsCatalog"]; ok {
-				t.Fatal("watch skill should be preloaded, not discovered through a catalog")
+			if !containsString(listed, skillWatchWrite) {
+				t.Fatalf("watch_write not listed for %q: %v", instruction, listed)
 			}
 		})
 	}

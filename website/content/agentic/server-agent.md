@@ -107,9 +107,9 @@ The public MCP `execute_graphql` tool is separate from the server-side agent's i
 
 ## Role-aware guidance
 
-The agent is caller-aware. From the request's identity it derives a capability profile limited to fixed `gj_*` system roots—never application tables—and preloads every permitted Ax skill. The 14 flat guides cover data discovery/aggregation/write, code read/write, workflow discovery/execution/authoring, watch inbox/lifecycle, declared-task read/write, and admin inspection/configuration.
+The agent is caller-aware. From the request's identity it derives a capability profile limited to fixed `gj_*` system roots—never application tables—and gives the model every guide that profile permits. The 14 flat guides cover data discovery/aggregation/write, code read/write, workflow discovery/execution/authoring, watch inbox/lifecycle, declared-task read/write, and admin inspection/configuration.
 
-There is no lexical router, embedding search, skill catalog, search callback, or skill-discovery turn. Global read-only posture removes every write guide. Workflow, watch, and admin guides are included only when their roots are visible; admin guides also require the admin role. Multi-domain requests can use more than one preloaded guide.
+The data guides (discovery, aggregation and write) are in every prompt. The others are listed by name and a one-line summary, and the model loads one when a question needs it, for example the watch guide when it is asked to set up a watch. There is no router that picks guides from the question's wording. Global read-only posture removes every write guide. Workflow, watch, and admin guides are listed only when their roots are visible; admin guides also require the admin role. A question can use more than one guide.
 
 Skills only shape the guidance the model sees. **They never grant access.** DeepORG core roles and row-level security decide what the agent can read and change. Ax's `used(...)` primitive supplies self-reported usage telemetry; it cannot change authorization.
 

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"regexp"
 	"strings"
 
 	ax "github.com/ax-llm/ax/packages/go"
@@ -243,7 +244,10 @@ type graphJinCodeSession struct {
 func (s *graphJinCodeSession) Execute(code string, options map[string]ax.Value) ax.Value {
 	readsHandoff := referencesRuntimeHandoff(code)
 	usesGraphJinCallable := referencesGraphJinCallable(code)
-	if s.executorStage && s.handoffReadRequired && !s.handoffRead && !readsHandoff && (!usesGraphJinCallable || s.explicitHandoff) {
+	// Loading a guide with discover({skills}) is neither a tool call nor a
+	// final, so the hand-off guard lets it through. Refusing it left the
+	// model with "(no output)" and no guide.
+	if s.executorStage && s.handoffReadRequired && !s.handoffRead && !readsHandoff && !loadsSkillGuides(code) && (!usesGraphJinCallable || s.explicitHandoff) {
 		return map[string]any{
 			"kind": "result",
 			"result": map[string]any{
@@ -642,4 +646,11 @@ func cloneAnyMap(in map[string]any) map[string]any {
 		out[key] = value
 	}
 	return out
+}
+
+var skillDiscoveryCall = regexp.MustCompile(`\bdiscover\s*\(\s*\{[^}]*\bskills\s*:`)
+
+// loadsSkillGuides reports whether code asks Ax to load a skill guide.
+func loadsSkillGuides(code string) bool {
+	return skillDiscoveryCall.MatchString(code)
 }

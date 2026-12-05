@@ -197,6 +197,7 @@ func TestCapabilityCompletionGuidanceIsExecutorOnly(t *testing.T) {
 	const capabilityMarker = "Governed per-run capability facts"
 	rec := &recordingClient{responses: []string{
 		`{"javascriptCode":"await final('Carry out the requested write and reactive work.', {})"}`,
+		`{"javascriptCode":"await discover({ skills: ['watch_write'] })"}`,
 		`{"javascriptCode":"await final({status:'answered',answer:'done'}, {})"}`,
 	}}
 	runner := newAgent(
@@ -224,8 +225,17 @@ func TestCapabilityCompletionGuidanceIsExecutorOnly(t *testing.T) {
 		t.Fatal("distiller received capability-denial guidance without the executor's authoritative skill documents")
 	}
 
+	// watch_write is not preloaded: the first executor prompt lists it in the
+	// skills catalog, and the guide arrives once the model loads it.
+	first := dumpAXValue(rec.calls[1].values) + dumpAXValue(rec.calls[1].options)
+	if strings.Contains(first, "Skill: watch_write") {
+		t.Fatal("watch_write was preloaded; system guides load on demand")
+	}
+	if !strings.Contains(first, "watch_write") || !strings.Contains(first, "Skill: data_write") {
+		t.Fatal("first executor prompt should preload data_write and list watch_write in the skills catalog")
+	}
 	var executorWithCapabilities bool
-	for _, call := range rec.calls[1:] {
+	for _, call := range rec.calls[2:] {
 		rendered := dumpAXValue(call.values) + dumpAXValue(call.options)
 		if strings.Contains(rendered, "Skill: data_write") && strings.Contains(rendered, "Skill: watch_write") {
 			executorWithCapabilities = true
@@ -287,14 +297,28 @@ func TestCaptureRenderedSkillsPerCapabilityProfile(t *testing.T) {
 				prompt.WriteString(dumpAXValue(call.options))
 			}
 			rendered := prompt.String()
-			allowed := skillIDs(allowedSkills(tc.readOnly, tc.profile))
+			permitted := allowedSkills(tc.readOnly, tc.profile)
+			preloaded := skillIDs(preloadedSkills(permitted))
+			listed := skillIDs(onDemandSkills(permitted))
 			for _, definition := range builtinSkills {
 				marker := "Skill: " + definition.id
-				if containsString(allowed, definition.id) && !strings.Contains(rendered, marker) {
-					t.Errorf("allowed skill %q did not reach an Ax prompt", definition.id)
-				}
-				if !containsString(allowed, definition.id) && strings.Contains(rendered, marker) {
-					t.Errorf("forbidden skill %q leaked into an Ax prompt", definition.id)
+				switch {
+				case containsString(preloaded, definition.id):
+					if !strings.Contains(rendered, marker) {
+						t.Errorf("preloaded skill %q did not reach an Ax prompt", definition.id)
+					}
+				case containsString(listed, definition.id):
+					// Listed by id and summary; the guide itself loads on demand.
+					if strings.Contains(rendered, marker) {
+						t.Errorf("on-demand skill %q was preloaded", definition.id)
+					}
+					if !strings.Contains(rendered, "`"+definition.id+"`") || !strings.Contains(rendered, definition.summary) {
+						t.Errorf("on-demand skill %q is not listed in the skills catalog", definition.id)
+					}
+				default:
+					if strings.Contains(rendered, marker) || strings.Contains(rendered, "`"+definition.id+"`") {
+						t.Errorf("forbidden skill %q leaked into an Ax prompt", definition.id)
+					}
 				}
 			}
 			for _, retired := range []string{"Skill: watch_flow", "Skill: watch_delivery"} {
@@ -313,3 +337,34 @@ func dumpAXValue(v any) string {
 	}
 	return string(data)
 }
+
+// TestRealAxLoadsAnOnDemandGuide drives a plain question (no distiller) through
+// real Ax: the executor's first block only loads a guide, and the guide must
+// reach the next executor prompt. GraphJin's hand-off guard used to refuse that
+// block before it ran, so the model saw "(no output)" and never got the guide.
+func TestRealAxLoadsAnOnDemandGuide(t *testing.T) {
+	rec := &recordingClient{responses: []string{
+		`{"javascriptCode":"await discover({ skills: ['watch_write'] });"}`,
+		`{"javascriptCode":"await query_catalog({id:'help:watches'}); await final({status:'answered',answer:'done'}, {});"}`,
+		`{"status":"answered","answer":"done"}`,
+	}}
+	runner := newAgent(
+		Config{Provider: "openai", APIKeyEnv: "GRAPHJIN_UNUSED", TimeoutSeconds: 50, MaxSteps: 4},
+		&fakeRuntime{},
+		WithClientFactory(func(Config) (ax.AIClient, error) { return rec, nil }),
+	)
+	_, _ = runner.Run(context.Background(), Request{
+		Instruction:  "tell me when an order fails",
+		Capabilities: profileWithRoleAndRoots("user", systemRootWatch, systemRootWatchEvent),
+	})
+	if len(rec.calls) < 2 {
+		t.Fatalf("captured %d calls, want at least two executor prompts", len(rec.calls))
+	}
+	if strings.Contains(dumpAXValue(rec.calls[0].values), "Skill: watch_write") {
+		t.Fatal("watch_write was preloaded; system guides load on demand")
+	}
+	if !strings.Contains(dumpAXValue(rec.calls[1].values), "Skill: watch_write") {
+		t.Fatal("the guide loaded with discover({skills}) did not reach the next executor prompt")
+	}
+}
+

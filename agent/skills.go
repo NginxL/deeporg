@@ -72,6 +72,7 @@ var fixedSystemRoots = []string{
 type skillDefinition struct {
 	id                 string
 	name               string
+	summary            string // one line for the skills catalog
 	content            string
 	write              bool
 	adminOnly          bool
@@ -84,23 +85,25 @@ type skillDefinition struct {
 // builtinSkills is deliberately ordered so constructor prompts, tests, hashes,
 // and telemetry remain deterministic.
 var builtinSkills = []skillDefinition{
-	{id: skillDataDiscovery, name: "Data discovery", content: dataDiscoveryInstruction},
-	{id: skillDataAggregation, name: "Data aggregation", content: dataAggregationInstruction},
+	{id: skillDataDiscovery, name: "Data discovery", summary: "Find the tables, columns and relationships a question needs, and query them.", content: dataDiscoveryInstruction},
+	{id: skillDataAggregation, name: "Data aggregation", summary: "Totals, counts, averages, extremes, rankings and date windows computed by the database.", content: dataAggregationInstruction},
 	{
-		id: skillDataWrite, name: "Data write", content: dataWriteInstruction, write: true,
+		id: skillDataWrite, name: "Data write", summary: "Insert, update or delete application rows, or propose such a change.", content: dataWriteInstruction, write: true,
 		requiresAnyActions: []string{CapabilityActionDataInsert, CapabilityActionDataUpdate, CapabilityActionDataDelete, CapabilityActionAPIWrite, CapabilityActionAPIDelete},
 	},
-	{id: skillCodeRead, name: "Code read", content: codeReadInstruction},
-	{id: skillCodeWrite, name: "Code write", content: codeWriteInstruction, write: true, requiresAllActions: []string{CapabilityActionCodeWrite}},
+	{id: skillCodeRead, name: "Code read", summary: "Read CodeSQL source: gj_code symbols, references and docs.", content: codeReadInstruction},
+	{id: skillCodeWrite, name: "Code write", summary: "Change CodeSQL source through the gj_code preview/apply path.", content: codeWriteInstruction, write: true, requiresAllActions: []string{CapabilityActionCodeWrite}},
 	{
 		id:               skillWorkflowRead,
 		name:             "Workflow discovery",
+		summary:          "Find a workflow and explain what it does.",
 		content:          workflowReadInstruction,
 		requiresAnyRoots: []string{systemRootWorkflow, systemRootWorkflowExec},
 	},
 	{
 		id:                 skillWorkflowExec,
 		name:               "Workflow execution",
+		summary:            "Run a workflow through gj_workflow_execution.",
 		content:            workflowExecuteInstruction,
 		write:              true,
 		requiresAllRoots:   []string{systemRootWorkflowExec},
@@ -109,6 +112,7 @@ var builtinSkills = []skillDefinition{
 	{
 		id:                 skillWorkflowWrite,
 		name:               "Workflow authoring",
+		summary:            "Create or change a workflow definition (gj_workflow).",
 		content:            workflowWriteInstruction,
 		write:              true,
 		requiresAllRoots:   []string{systemRootWorkflow},
@@ -117,12 +121,14 @@ var builtinSkills = []skillDefinition{
 	{
 		id:               skillWatchRead,
 		name:             "Watch inbox",
+		summary:          "Read and acknowledge watch inbox events (gj_watch_event): unseen events, marking them seen.",
 		content:          watchReadInstruction,
 		requiresAnyRoots: []string{systemRootWatch, systemRootWatchEvent},
 	},
 	{
 		id:                 skillWatchWrite,
 		name:               "Watch lifecycle, flows, and delivery",
+		summary:            "Create, change, pause, resume or delete a watch (gj_watch) on rows, a schedule or a number, and choose how it notifies.",
 		content:            watchWriteInstruction,
 		write:              true,
 		requiresAllRoots:   []string{systemRootWatch},
@@ -131,12 +137,14 @@ var builtinSkills = []skillDefinition{
 	{
 		id:               skillTaskRead,
 		name:             "Task context",
+		summary:          "Read a declared task (gj_task) and its entries.",
 		content:          taskReadInstruction,
 		requiresAnyRoots: []string{systemRootTask, systemRootTaskEntry},
 	},
 	{
 		id:                 skillTaskWrite,
 		name:               "Task lifecycle",
+		summary:            "Create, journal, close or reopen a declared task (gj_task).",
 		content:            taskWriteInstruction,
 		write:              true,
 		requiresAllRoots:   []string{systemRootTask},
@@ -145,6 +153,7 @@ var builtinSkills = []skillDefinition{
 	{
 		id:               skillAdminRead,
 		name:             "Admin inspection",
+		summary:          "Inspect security posture, runtime health and configuration.",
 		content:          adminReadInstruction,
 		adminOnly:        true,
 		requiresAnyRoots: []string{systemRootSecurity, systemRootRuntime, systemRootConfig},
@@ -152,12 +161,41 @@ var builtinSkills = []skillDefinition{
 	{
 		id:                 skillAdminWrite,
 		name:               "Admin configuration",
+		summary:            "Change GraphJin configuration through gj_config.",
 		content:            adminWriteInstruction,
 		write:              true,
 		adminOnly:          true,
 		requiresAllRoots:   []string{systemRootConfig},
 		requiresAnyActions: []string{systemRootConfig + ".insert", systemRootConfig + ".update"},
 	},
+}
+
+// preloadedSkillIDs are the guides every data question uses. Every other
+// permitted guide is listed in the skills catalog and loaded on demand.
+var preloadedSkillIDs = map[string]bool{
+	skillDataDiscovery:   true,
+	skillDataAggregation: true,
+	skillDataWrite:       true,
+}
+
+func preloadedSkills(permitted []skillDefinition) []skillDefinition {
+	var out []skillDefinition
+	for _, skill := range permitted {
+		if preloadedSkillIDs[skill.id] {
+			out = append(out, skill)
+		}
+	}
+	return out
+}
+
+func onDemandSkills(permitted []skillDefinition) []skillDefinition {
+	var out []skillDefinition
+	for _, skill := range permitted {
+		if !preloadedSkillIDs[skill.id] {
+			out = append(out, skill)
+		}
+	}
+	return out
 }
 
 // allowedSkills returns every guide permitted by the server-derived capability
@@ -284,7 +322,11 @@ func profileIsAdmin(profile *CapabilityProfile) bool {
 func skillCatalogValues(skills []skillDefinition) []ax.Value {
 	values := make([]ax.Value, 0, len(skills))
 	for _, skill := range skills {
-		values = append(values, map[string]ax.Value{"id": skill.id, "name": skill.name, "description": truncateSelectionText(skill.content, 160)})
+		description := skill.summary
+		if description == "" {
+			description = truncateSelectionText(skill.content, 160)
+		}
+		values = append(values, map[string]ax.Value{"id": skill.id, "name": skill.name, "description": description})
 	}
 	return values
 }
@@ -393,7 +435,7 @@ const workflowExecuteInstruction = `Skill: workflow_execute. Run a workflow only
 
 const workflowWriteInstruction = `Skill: workflow_write. Author or update workflow definitions through gj_workflow: preview, save, and verify. Run one only if separately permitted and requested.`
 
-const watchReadInstruction = `Skill: watch_read (gj_watch / gj_watch_event). help:watches has the exact shapes; never invent table IDs. Payload is data_json, not event_json or payload_json. Read unseen events: query { gj_watch_event(where: { seen: { eq: false } }, order_by: { created_at: desc }, limit: 20) { id watch_id data_json seen created_at } }. After review, quote its exact string id: mutation { gj_watch_event(where: { id: { eq: "<event_id>" } }, update: { seen: true }) { id seen } }. Query only listed watch_ids and mark only reviewed events seen; never acknowledge an unrelated watch.`
+const watchReadInstruction = `Skill: watch_read (gj_watch / gj_watch_event). Read and acknowledge watch inbox events; help:watches has the exact shapes; never invent table IDs. Payload is data_json, not event_json or payload_json. Read unseen events: query { gj_watch_event(where: { seen: { eq: false } }, order_by: { created_at: desc }, limit: 20) { id watch_id data_json seen created_at } }. After review, quote its exact string id: mutation { gj_watch_event(where: { id: { eq: "<event_id>" } }, update: { seen: true }) { id seen } }. Query only listed watch_ids and mark only reviewed events seen; never acknowledge an unrelated watch.`
 
 const watchWriteInstruction = `Skill: watch_write (gj_watch). Create, update, pause, resume, or delete watches; help:watches has the exact shapes, including flow review and approval. ` +
 	`Trigger: for rows matching a condition (deterministic), set query to a subscription filtered to it; for a time, set schedule: { cron: "0 9 * * 1-5", timezone: "America/New_York" } and no query; to watch a number (any aggregate, no cursor) add schedule + plain query + metric: { path: "orders.0.count_id", op: "gt|gte|lt|lte|eq|ne|changed|change_pct", threshold: 50 }, select { id metric_state } and tell the user metric_state.last_value. condition_js never executes. Only for semantic judgment over a noisy stream set enrich_json to default_watch_triage. ` +

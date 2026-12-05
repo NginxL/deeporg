@@ -728,6 +728,12 @@ func (a *Agent) Run(ctx context.Context, req Request) (resp Response, err error)
 	skills := permittedSkills
 	if prepared != nil && !prepared.unselected {
 		skills = prepared.skills
+	} else {
+		// The data guides load up front; the system guides (watch, task,
+		// workflow, code, admin) are listed and loaded on demand. With all of
+		// them in every prompt the model copied their "inspect ... first"
+		// steps into its final() and handed the work on unfinished.
+		skills = preloadedSkills(permittedSkills)
 	}
 	capabilityInstructions := capabilityCompletionInstructions(permittedSkills, req.Capabilities)
 	runtime := newGraphJinCodeRuntime(
@@ -804,6 +810,14 @@ func (a *Agent) Run(ctx context.Context, req Request) (resp Response, err error)
 			"usageInstructions": usage,
 		},
 		"max_actor_steps": maxSteps,
+	}
+	if prepared == nil {
+		if onDemand := onDemandSkills(permittedSkills); len(onDemand) != 0 {
+			options["skillsCatalog"] = skillCatalogValues(onDemand)
+			options["onSkillsSearch"] = ax.AxSkillsSearchFn(func(ids []ax.Value) []ax.Value {
+				return authorizedSkillValues(permittedSkills, ids)
+			})
+		}
 	}
 	if prepared != nil {
 		loadedGuides := map[string]bool{}
