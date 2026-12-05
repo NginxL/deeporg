@@ -126,6 +126,9 @@ func (s *graphjinService) initAccounts(ctx context.Context) (*accountService, er
 		return nil, fmt.Errorf("create account store: %w", err)
 	}
 	defer unlock()
+	if err := ensureStoreSchema(ctx, db, dbType, schema); err != nil {
+		return nil, fmt.Errorf("create account store schema: %w", err)
+	}
 	for _, stmt := range authStoreDDL(dbType, schema) {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("create account store: %w", err)

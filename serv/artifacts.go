@@ -609,7 +609,11 @@ func (s *graphjinService) ensureStoreTables() error {
 		return err
 	}
 	defer unlock()
-	for _, stmt := range artifactDDL(dbType, s.conf.Core.EffectiveArtifactsConfig().Schema) {
+	schema := s.conf.Core.EffectiveArtifactsConfig().Schema
+	if err := ensureStoreSchema(context.Background(), db, dbType, schema); err != nil {
+		return fmt.Errorf("create artifact store schema: %w", err)
+	}
+	for _, stmt := range artifactDDL(dbType, schema) {
 		if _, err := db.ExecContext(context.Background(), stmt); err != nil {
 			return err
 		}
@@ -712,7 +716,6 @@ func artifactDDL(dbType, schema string) []string {
 	switch dbType {
 	case "postgres", "":
 		return []string{
-			fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, quotePGIdent(schema)),
 			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 id TEXT PRIMARY KEY,
 name TEXT NOT NULL,

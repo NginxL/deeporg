@@ -307,6 +307,27 @@ func lockStoreTables(ctx context.Context, db *sql.DB, dbType string) (unlock fun
 	}, nil
 }
 
+// ensureStoreSchema avoids CREATE SCHEMA IF NOT EXISTS on every startup.
+// Postgres checks CREATE on the database before noticing that the schema
+// already exists, so that statement requires database-level rights even
+// when no schema creation is needed.
+func ensureStoreSchema(ctx context.Context, db *sql.DB, dbType, schema string) error {
+	if dbType != "postgres" && dbType != "" {
+		return nil
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)`, schema,
+	).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, quotePGIdent(schema)))
+	return err
+}
+
 // storeAddressForError is a store setting with any password taken out, for a
 // message someone will read.
 func storeAddressForError(store string) string {
@@ -369,6 +390,10 @@ func openStoreSettings(ctx context.Context, store string) (*sqlAuthStore, func()
 		return nil, nil, fmt.Errorf("store %s: %s", where, redactRuntimeError(err))
 	}
 	defer unlock()
+	if err := ensureStoreSchema(ctx, db, dbType, schema); err != nil {
+		done()
+		return nil, nil, fmt.Errorf("store %s: %s", where, redactRuntimeError(err))
+	}
 	for _, stmt := range authStoreDDL(dbType, schema) {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			done()

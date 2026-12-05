@@ -139,6 +139,9 @@ func (s *graphjinService) openAuthStateStore(ctx context.Context) (authStateStor
 		return nil, nil
 	}
 	schema := s.conf.Core.EffectiveArtifactsConfig().Schema
+	if err := ensureStoreSchema(ctx, db, dbType, schema); err != nil {
+		return nil, fmt.Errorf("auth_login: create auth store schema: %w", err)
+	}
 	for _, stmt := range authStoreDDL(dbType, schema) {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("auth_login: create auth store: %w", err)
@@ -181,7 +184,6 @@ func authStoreDDL(dbType, schema string) []string {
 	switch dbType {
 	case "postgres", "":
 		return []string{
-			fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, quotePGIdent(schema)),
 			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 kind TEXT NOT NULL,
 id TEXT NOT NULL,
